@@ -20,7 +20,7 @@ public:
 
 private:
     static constexpr int kFpsHistorySize = 96;
-    static constexpr int kMaxAnimSlots   = 40;
+    static constexpr int kMaxAnimSlots   = 48;
 
     enum class SettingsTab {
         Graphics = 0,
@@ -45,7 +45,7 @@ private:
     ImFont* m_FontMono     = nullptr;
     float m_BaseBodyPx     = 17.0f;
     float m_BaseSemiPx     = 18.0f;
-    float m_BaseTitlePx    = 46.0f;
+    float m_BaseTitlePx    = 54.0f;
     float m_BaseMonoPx     = 14.0f;
 
     // State transition & motion tracking
@@ -65,6 +65,7 @@ private:
 
     // Settings panel state
     SettingsTab m_ActiveTab   = SettingsTab::Graphics;
+    float m_SettingsScrollY   = 0.0f;
     GraphicsSnapshot m_Snapshot{};
     bool m_SettingsDirty      = false;
     std::string m_HoveredHint;

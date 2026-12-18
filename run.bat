@@ -12,6 +12,9 @@ set "MSYS2_ROOT=C:\msys64"
 set "MSYS2_BIN=%MSYS2_ROOT%\ucrt64\bin"
 set "MSYS2_BASH=%MSYS2_ROOT%\usr\bin\bash.exe"
 
+:: Build output directory OUTSIDE the game folder (../build)
+set "BUILD_DIR=..\build"
+
 if exist "%MSYS2_BIN%" (
     set "PATH=%MSYS2_BIN%;%PATH%"
 ) else (
@@ -21,7 +24,7 @@ if exist "%MSYS2_BIN%" (
     exit /b 1
 )
 
-:: Close any running instance so build\Remy3DGame.exe is not locked
+:: Close any running instance so ..\build\Remy3DGame.exe is not locked
 taskkill /IM Remy3DGame.exe /F >nul 2>nul
 
 :: 1. Verify required model paths
@@ -112,16 +115,16 @@ if not exist "third_party\stb\stb_image.h" (
 )
 
 :: 5. Clean stale cache if a different generator was used before
-if exist "build\CMakeCache.txt" (
-    findstr /C:"CMAKE_GENERATOR:INTERNAL=Ninja" "build\CMakeCache.txt" >nul 2>nul
+if exist "%BUILD_DIR%\CMakeCache.txt" (
+    findstr /C:"CMAKE_GENERATOR:INTERNAL=Ninja" "%BUILD_DIR%\CMakeCache.txt" >nul 2>nul
     if errorlevel 1 (
         echo [INFO] Detected generator mismatch. Clearing build cache...
-        rmdir /s /q "build"
+        rmdir /s /q "%BUILD_DIR%"
     )
 )
 
-echo [4/6] Configuring with CMake (Ninja)...
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+echo [4/6] Configuring with CMake (Ninja) into %BUILD_DIR%...
+cmake -S . -B "%BUILD_DIR%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 if errorlevel 1 (
     echo [ERROR] CMake configure failed.
     pause
@@ -129,7 +132,7 @@ if errorlevel 1 (
 )
 
 echo [5/6] Building Remy3DGame.exe...
-cmake --build build --config Release
+cmake --build "%BUILD_DIR%" --config Release
 if errorlevel 1 (
     echo [ERROR] Build failed. Check compiler errors above.
     pause
@@ -137,28 +140,28 @@ if errorlevel 1 (
 )
 
 echo [6/6] Syncing assets and runtime DLLs...
-if not exist "build\model" mkdir "build\model"
-xcopy /E /I /Y /Q "model" "build\model" >nul
+if not exist "%BUILD_DIR%\model" mkdir "%BUILD_DIR%\model"
+xcopy /E /I /Y /Q "model" "%BUILD_DIR%\model" >nul
 
 if exist "shaders" (
-    if not exist "build\shaders" mkdir "build\shaders"
-    xcopy /E /I /Y /Q "shaders" "build\shaders" >nul
+    if not exist "%BUILD_DIR%\shaders" mkdir "%BUILD_DIR%\shaders"
+    xcopy /E /I /Y /Q "shaders" "%BUILD_DIR%\shaders" >nul
 )
 
 if exist "%MSYS2_BASH%" (
     set "CHERE_INVOKING=1"
-    "%MSYS2_BASH%" -lc "ldd 'build/Remy3DGame.exe' | awk '/\/ucrt64\/bin\// {print \$3}' | xargs -r -I{} cp -u '{}' 'build/'" >nul 2>nul
+    "%MSYS2_BASH%" -lc "ldd '../build/Remy3DGame.exe' | awk '/\/ucrt64\/bin\// {print \$3}' | xargs -r -I{} cp -u '{}' '../build/'" >nul 2>nul
 )
 
 echo.
-echo [SUCCESS] Build complete: build\Remy3DGame.exe
+echo [SUCCESS] Build complete: %BUILD_DIR%\Remy3DGame.exe
 echo Starting Remy3DGame...
 echo.
-pushd build
+pushd "%BUILD_DIR%"
 if exist "Remy3DGame.exe" (
     .\Remy3DGame.exe
 ) else (
-    echo [ERROR] build\Remy3DGame.exe not found!
+    echo [ERROR] %BUILD_DIR%\Remy3DGame.exe not found!
 )
 popd
 
