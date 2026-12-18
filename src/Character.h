@@ -27,6 +27,13 @@ struct SkinnedMesh {
 
 enum class AnimState { Idle, Walk, Run, Jump, SwimIdle, Swimming };
 
+// Vertical capsule fitted to the loaded mesh (see Character::ComputeHitbox).
+struct CharacterHitbox {
+    float radius = 0.30f;                    // world units (already includes autoScale)
+    float height = 1.78f;                    // feet to top of head
+    glm::vec2 centerOffset = glm::vec2(0.0f); // XZ offset of the capsule axis from the model origin, before yaw
+};
+
 class Character {
 public:
     glm::vec3 position = glm::vec3(0.0f, 0.0f, 0.0f);
@@ -41,6 +48,11 @@ public:
 
     // 1 for head/face/eye/hair/jaw bones (hidden in First-Person main pass so camera never clips inside skull)
     int headBoneMask[Animator::MAX_BONES] = {};
+
+    // Collision capsule, fitted to the mesh in LoadModel(). `position` is the feet.
+    CharacterHitbox hitbox;
+    glm::vec3 GetHitboxBase() const;                         // feet centre of the capsule axis (world)
+    void SetPositionFromHitboxBase(const glm::vec3& base);   // inverse of GetHitboxBase
 
     std::unordered_map<std::string, BoneInfo> boneInfoMap;
     Animator animator;
@@ -69,7 +81,9 @@ private:
     glm::vec3 m_BoundsMin = glm::vec3(1e9f);
     glm::vec3 m_BoundsMax = glm::vec3(-1e9f);
     bool m_HasBounds = false;
+    std::vector<glm::vec3> m_BindPositions; // bind-pose vertices, only kept while loading (hitbox fitting)
 
+    void ComputeHitbox();
     void ReadNodeHierarchy(AssimpNodeData& dest, const aiNode* src);
     void ProcessNode(const aiNode* node, const aiScene* scene);
     SkinnedMesh ProcessMesh(const aiMesh* mesh, const aiScene* scene);
@@ -80,4 +94,4 @@ private:
     GLuint CreateTextureFromTexels(const aiTexel* texels, int width, int height, const std::string& cacheKey);
     GLuint CreateTextureFromFile(const std::string& filePath);
     GLuint UploadRGBA(const unsigned char* rgba, int w, int h);
-};
+};

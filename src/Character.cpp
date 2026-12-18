@@ -93,6 +93,7 @@ bool Character::LoadModel(const std::string& path) {
     m_BoundsMax = glm::vec3(-1e9f);
     m_HasBounds = false;
     m_HipsRestLen = 0.0f;
+    m_BindPositions.clear();
 
     stbi_set_flip_vertically_on_load(false);
 
@@ -136,6 +137,8 @@ bool Character::LoadModel(const std::string& path) {
                   << " | charHeight=" << characterHeight
                   << " | groundOffsetY=" << groundOffsetY << "\n";
     }
+
+    ComputeHitbox();
 
     animator.SetSkeleton(&m_RootNode, &boneInfoMap, m_GlobalInverse);
 
@@ -324,6 +327,7 @@ SkinnedMesh Character::ProcessMesh(const aiMesh* mesh, const aiScene* scene) {
         m_BoundsMin = glm::min(m_BoundsMin, pos);
         m_BoundsMax = glm::max(m_BoundsMax, pos);
         m_HasBounds = true;
+        m_BindPositions.push_back(pos);
 
         vertices[i].normal = mesh->HasNormals()
             ? glm::vec3(mesh->mNormals[i].x, mesh->mNormals[i].y, mesh->mNormals[i].z)
@@ -533,6 +537,73 @@ void Character::Update(float dt) {
     animator.Update(dt);
 }
 
+// Fits the collision capsule to the actual mesh instead of a hard-coded box:
+//  * height  = real model height (after autoScale)
+//  * radius  = half of the widest XZ extent of the legs / pelvis / lower torso band. The band stops
+//              below the shoulders, so a T-pose arm span never inflates the hitbox.
+//  * offset  = where that band is centred relative to the model origin.
+void Character::ComputeHitbox() {
+    hitbox = CharacterHitbox();
+    hitbox.height = std::max(characterHeight, 0.5f);
+
+    const float rawH = m_BoundsMax.y - m_BoundsMin.y;
+    if (!m_HasBounds || rawH <= 1e-4f || m_BindPositions.empty()) {
+        m_BindPositions.clear();
+        m_BindPositions.shrink_to_fit();
+        return;
+    }
+
+    const float lo = m_BoundsMin.y + rawH * 0.08f; // skip the soles
+    const float hi = m_BoundsMin.y + rawH * 0.62f; // stop below the arms
+    std::vector<float> xs, zs;
+    xs.reserve(m_BindPositions.size() / 2);
+    zs.reserve(m_BindPositions.size() / 2);
+    for (const glm::vec3& p : m_BindPositions) {
+        if (p.y >= lo && p.y <= hi) {
+            xs.push_back(p.x);
+            zs.push_back(p.z);
+        }
+    }
+
+    float radius = 0.30f;
+    glm::vec2 offset(0.0f);
+    if (xs.size() >= 16) {
+        std::sort(xs.begin(), xs.end());
+        std::sort(zs.begin(), zs.end());
+        const size_t trim = xs.size() / 100; // ignore 1% outliers on each side
+        const size_t i0 = trim, i1 = xs.size() - 1 - trim;
+        const float minX = xs[i0], maxX = xs[i1];
+        const float minZ = zs[i0], maxZ = zs[i1];
+        const float halfW = 0.5f * (maxX - minX) * autoScale;
+        const float halfD = 0.5f * (maxZ - minZ) * autoScale;
+        radius = std::max(halfW, halfD) + 0.02f; // small skin so clothes/shoes never poke through walls
+        offset = glm::vec2(0.5f * (minX + maxX), 0.5f * (minZ + maxZ)) * autoScale;
+        if (glm::length(offset) < 0.04f) offset = glm::vec2(0.0f); // origin already centred: avoid yaw wobble
+        std::cout << "[HITBOX] band halfWidth=" << halfW << " halfDepth=" << halfD << "\n";
+    }
+
+    hitbox.height = std::max(characterHeight, 0.5f);
+    hitbox.radius = glm::clamp(radius, 0.15f, std::min(0.60f, hitbox.height * 0.5f));
+    hitbox.centerOffset = offset;
+    std::cout << "[HITBOX] capsule radius=" << hitbox.radius << " height=" << hitbox.height
+              << " offset=(" << offset.x << ", " << offset.y << ")\n";
+
+    m_BindPositions.clear();
+    m_BindPositions.shrink_to_fit();
+}
+
+glm::vec3 Character::GetHitboxBase() const {
+    const glm::mat4 rot = glm::rotate(glm::mat4(1.0f), glm::radians(yaw), glm::vec3(0.0f, 1.0f, 0.0f));
+    const glm::vec3 off = glm::vec3(rot * glm::vec4(hitbox.centerOffset.x, 0.0f, hitbox.centerOffset.y, 0.0f));
+    return position + off;
+}
+
+void Character::SetPositionFromHitboxBase(const glm::vec3& base) {
+    const glm::mat4 rot = glm::rotate(glm::mat4(1.0f), glm::radians(yaw), glm::vec3(0.0f, 1.0f, 0.0f));
+    const glm::vec3 off = glm::vec3(rot * glm::vec4(hitbox.centerOffset.x, 0.0f, hitbox.centerOffset.y, 0.0f));
+    position = base - off;
+}
+
 glm::vec3 Character::GetHeadWorldPos() const {
     if (animator.hasHeadPos) {
         glm::mat4 model = glm::translate(glm::mat4(1.0f), position + glm::vec3(0.0f, groundOffsetY, 0.0f));
@@ -594,4 +665,4 @@ void Character::Destroy() {
         m_OwnedTextures.clear();
     }
     m_TextureCache.clear();
-}
+}

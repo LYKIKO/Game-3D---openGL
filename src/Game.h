@@ -8,6 +8,7 @@
 #include "World.h"
 #include "Renderer.h"
 #include "DeveloperMode.h"
+#include "SaveSystem.h"
 #include "UI.h"
 
 enum class GameState { MainMenu, Playing, Paused, SettingsMenu };
@@ -30,6 +31,7 @@ private:
     World m_World;
     Renderer m_Renderer;
     DeveloperMode m_DevMode;
+    SaveSystem m_SaveSystem;
     UI m_UI;
 
     double m_LastMouseX = 0.0;

@@ -5,6 +5,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <iostream>
 #include <cmath>
+#include <algorithm>
 
 static float ShortestAngleDeg(float from, float to) {
     float diff = std::fmod(to - from, 360.0f);
@@ -46,6 +47,13 @@ bool Game::Initialize() {
 
     // Load all model/obj/*.obj + model/obj/Texture/*.png,.jpg and saved scene
     m_DevMode.Init(m_Settings);
+
+    // Load encrypted world objects & character position from data/
+    m_SaveSystem.LoadAll(m_DevMode, m_Remy, m_Camera);
+
+    // Auto-save every 1 minute (60 seconds)
+    m_SaveSystem.autoSaveEnabled = true;
+    m_SaveSystem.SetAutoSaveInterval(60.0f);
 
     UpdateCursorMode();
     return true;
@@ -202,15 +210,39 @@ void Game::ProcessInput(float dt) {
 }
 
 void Game::UpdatePhysics(float dt) {
-    if (!m_Remy.isGrounded) {
-        m_Remy.velocity.y -= 16.0f * dt;
+    m_DevMode.RefreshColliders();
+
+    const float radius = m_Remy.hitbox.radius;
+    const float height = m_Remy.hitbox.height;
+
+    // Gravity always applies; the ground plane / colliders cancel it again while standing.
+    m_Remy.velocity.y = std::max(m_Remy.velocity.y - 16.0f * dt, -40.0f);
+
+    // Sub-step so a fast move can never skip through a thin collider (each step < radius).
+    const glm::vec3 frameMove = m_Remy.velocity * dt;
+    const float maxStep = std::max(0.05f, radius * 0.4f);
+    const int steps = glm::clamp(static_cast<int>(std::ceil(glm::length(frameMove) / maxStep)), 1, 24);
+    const glm::vec3 stepMove = frameMove / static_cast<float>(steps);
+
+    auto clampToGround = [&](bool& grounded) {
+        if (m_Remy.position.y <= 0.0f) {
+            m_Remy.position.y = 0.0f;
+            if (m_Remy.velocity.y < 0.0f) m_Remy.velocity.y = 0.0f;
+            grounded = true;
+        }
+    };
+
+    bool grounded = false;
+    for (int i = 0; i < steps; ++i) {
+        m_Remy.position += stepMove;
+        clampToGround(grounded);
+
+        glm::vec3 base = m_Remy.GetHitboxBase();
+        m_DevMode.ResolveCharacterCollision(base, m_Remy.velocity, radius, height, grounded);
+        m_Remy.SetPositionFromHitboxBase(base);
+        clampToGround(grounded);
     }
-    m_Remy.position += m_Remy.velocity * dt;
-    if (m_Remy.position.y <= 0.0f) {
-        m_Remy.position.y = 0.0f;
-        m_Remy.velocity.y = 0.0f;
-        m_Remy.isGrounded = true;
-    }
+    m_Remy.isGrounded = grounded;
 }
 
 void Game::Run() {
@@ -230,6 +262,7 @@ void Game::Run() {
         if (m_DevMode.active && m_State == GameState::Playing) {
             m_Remy.Update(dt);
             m_DevMode.Update(m_Window, dt, winW, winH, m_Remy, m_Settings);
+            m_SaveSystem.UpdateAutoSave(dt, m_DevMode, m_Remy, m_Camera);
         } else if (m_State == GameState::Playing) {
             UpdatePhysics(dt);
             m_Remy.Update(dt);
@@ -238,6 +271,7 @@ void Game::Run() {
             m_Camera.Update(m_Remy.position, m_Remy.characterHeight,
                             headY, m_Remy.animator.hasHeadPos,
                             hSpeed, m_Remy.isGrounded, dt);
+            m_SaveSystem.UpdateAutoSave(dt, m_DevMode, m_Remy, m_Camera);
         } else if (m_State == GameState::MainMenu) {
             m_Remy.SetState(AnimState::Idle);
             m_Remy.Update(dt);
@@ -294,6 +328,9 @@ void Game::Shutdown() {
         glfwSetInputMode(m_Window, GLFW_RAW_MOUSE_MOTION, GLFW_FALSE);
     }
     glfwSetInputMode(m_Window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+
+    // Save encrypted world objects & character position before shutting down
+    m_SaveSystem.SaveAll(m_DevMode, m_Remy, m_Camera);
 
     m_DevMode.Shutdown();
     m_Settings.Save("config.ini");

@@ -9,6 +9,7 @@
 #include "Settings.h"
 #include "Character.h"
 #include "Camera.h"
+#include "Collision.h"
 
 enum class DevTool {
     Select = 0,
@@ -32,7 +33,7 @@ struct DevMesh {
 
 struct DevAsset {
     std::string name;         // Shown in Toolbox (OBJ stem or child object name)
-    std::string sourceFile;   // Relative OBJ filename (e.g. trees9.obj)
+    std::string sourceFile;   // Relative model filename (OBJ/FBX/GLB/etc.)
     std::vector<int> meshIndices;
     glm::vec3 rawMin = glm::vec3(0.0f);
     glm::vec3 rawMax = glm::vec3(0.0f);
@@ -42,6 +43,7 @@ struct DevAsset {
     float defaultScale = 1.0f;
     GLuint previewTex = 0;
     int triangleCount = 0;
+    std::vector<Collision::LocalBox> colliders; // geometry-fit boxes in raw model space
 };
 
 struct DevObject {
@@ -60,6 +62,8 @@ struct DevObject {
     glm::vec4 colorTint      = glm::vec4(1.0f, 1.0f, 1.0f, 1.0f);       // RGB tint + Alpha
     glm::vec4 materialParams = glm::vec4(0.78f, 0.0f, 0.35f, 0.0f);     // Rough, Metal, AlphaCut, Emissive
     glm::vec4 customVec4     = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);       // Custom config Vector4
+
+    bool collisionEnabled = true; // solid for the player (toggle in Properties)
 };
 
 struct DevTextureEntry {
@@ -94,6 +98,7 @@ public:
     bool wireframe = false;
     bool snapEnabled = false;
     bool uniformScale = false;
+    bool showColliders = true;   // Debug Mode: draw character hitbox + object colliders
 
     DevTool tool = DevTool::Move;
     DevEnvironment env;
@@ -148,7 +153,38 @@ public:
     void DropSelectedToGround();
     void FocusSelected();
 
+    // --- Collision ---------------------------------------------------------------------------
+    // Rebuilds the cached world-space colliders if any object/asset changed (cheap when unchanged).
+    void RefreshColliders();
+    // Pushes a vertical capsule (feet position `base`, radius, height) out of every solid object.
+    // Removes the velocity component pointing into surfaces and sets `grounded` when standing on top.
+    void ResolveCharacterCollision(glm::vec3& base, glm::vec3& velocity,
+                                   float radius, float height, bool& grounded) const;
+    size_t GetColliderBoxCount() const { return m_WorldBoxes.size(); }
+
 private:
+    struct ColSig {
+        int assetIndex = -1;
+        bool enabled = true;
+        glm::vec3 pos = glm::vec3(0.0f);
+        glm::vec3 rot = glm::vec3(0.0f);
+        glm::vec3 scl = glm::vec3(1.0f);
+        bool operator==(const ColSig& o) const {
+            return assetIndex == o.assetIndex && enabled == o.enabled &&
+                   pos == o.pos && rot == o.rot && scl == o.scl;
+        }
+    };
+    struct ObjColRange {
+        int first = 0;
+        int count = 0;
+        glm::vec3 mn = glm::vec3(0.0f);
+        glm::vec3 mx = glm::vec3(0.0f);
+    };
+    std::vector<ColSig> m_ColSigs;
+    bool m_CollidersDirty = true;
+    std::vector<Collision::WorldBox> m_WorldBoxes;
+    std::vector<ObjColRange> m_ObjRanges;
+
     std::vector<DevMesh> m_MeshPool;
     std::vector<GLuint> m_OwnedTextures;
     std::unordered_map<std::string, GLuint> m_TextureCache;
@@ -209,9 +245,9 @@ private:
     GLuint LoadTextureCached(const std::string& path, bool srgb, bool& outHasAlpha);
     std::string ResolveTexturePath(const std::string& objDir, const std::string& rawPath) const;
     std::string FindAutoOpacityPath(const std::string& albedoPath) const;
-    void LoadSingleOBJ(const std::string& rootDir, const std::string& objPath);
+    void LoadSingleModel(const std::string& rootDir, const std::string& modelPath);
     void ClearAssets();
     void SetStatus(const std::string& msg, float duration = 3.0f);
     void DrawMeshList(const DevObject& obj, GLuint shaderProgram, bool shadowPass,
                       const glm::vec4& overrideTint, int& drawCalls, int& triangles) const;
-};
+};

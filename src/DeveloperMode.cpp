@@ -11,10 +11,12 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <sstream>
 
 namespace fs = std::filesystem;
@@ -207,6 +209,7 @@ void DeveloperMode::ClearAssets() {
     m_TexByLowerBase.clear();
     m_TexByLowerStem.clear();
     assets.clear();
+    m_CollidersDirty = true;
 }
 
 void DeveloperMode::SetStatus(const std::string& msg, float duration) {
@@ -332,7 +335,7 @@ std::string DeveloperMode::ResolveTexturePath(const std::string& objDir, const s
         }
     }
 
-    // Fallback: case-insensitive filename lookup anywhere under model/obj/
+    // Fallback: case-insensitive filename lookup anywhere under the model root/
     auto itBase = m_TexByLowerBase.find(lowerBase);
     if (itBase != m_TexByLowerBase.end()) return itBase->second;
 
@@ -354,25 +357,25 @@ std::string DeveloperMode::FindAutoOpacityPath(const std::string& albedoPath) co
     return "";
 }
 
-void DeveloperMode::LoadSingleOBJ(const std::string& rootDir, const std::string& objPath) {
+void DeveloperMode::LoadSingleModel(const std::string& rootDir, const std::string& modelPath) {
     Assimp::Importer importer;
     const aiScene* scene = importer.ReadFile(
-        objPath,
+        modelPath,
         aiProcess_Triangulate |
         aiProcess_GenSmoothNormals |
         aiProcess_FlipUVs
     );
     if (!scene || !scene->mRootNode || scene->mNumMeshes == 0) {
-        std::cerr << "[DEVMODE] Failed to load OBJ '" << objPath << "': " << importer.GetErrorString() << "\n";
+        std::cerr << "[DEVMODE] Failed to load model '" << modelPath << "': " << importer.GetErrorString() << "\n";
         return;
     }
 
     std::error_code ec;
-    std::string objDir = fs::path(objPath).parent_path().string();
-    std::string relObj = NormalizeSlashes(fs::relative(fs::path(objPath), fs::path(rootDir), ec).string());
-    std::string objStem = fs::path(objPath).stem().string();
+    std::string objDir = fs::path(modelPath).parent_path().string();
+    std::string relModel = NormalizeSlashes(fs::relative(fs::path(modelPath), fs::path(rootDir), ec).string());
+    std::string modelStem = fs::path(modelPath).stem().string();
 
-    // Load material textures once for this OBJ/MTL
+    // Load material textures, including embedded GLB/GLTF textures
     struct MatInfo {
         GLuint albedoTex = 0;
         GLuint opacityTex = 0;
@@ -385,6 +388,67 @@ void DeveloperMode::LoadSingleOBJ(const std::string& rootDir, const std::string&
     };
 
     std::vector<MatInfo> materials(scene->mNumMaterials);
+
+    // GLB/GLTF commonly stores textures inside the model file (Assimp names them "*0", "*1", ...).
+    // Decode both compressed embedded images and Assimp's uncompressed aiTexel images.
+    auto loadEmbeddedTexture = [&](const std::string& embeddedRef, bool srgb, bool& outHasAlpha) -> GLuint {
+        outHasAlpha = false;
+        if (embeddedRef.size() < 2 || embeddedRef[0] != '*') return 0;
+
+        char* endPtr = nullptr;
+        long textureIndex = std::strtol(embeddedRef.c_str() + 1, &endPtr, 10);
+        if (!endPtr || *endPtr != '\0' || textureIndex < 0 ||
+            textureIndex >= static_cast<long>(scene->mNumTextures)) return 0;
+
+        const aiTexture* embedded = scene->mTextures[textureIndex];
+        if (!embedded || embedded->mWidth == 0) return 0;
+
+        int width = 0, height = 0;
+        std::vector<unsigned char> decoded;
+        unsigned char* pixels = nullptr;
+
+        if (embedded->mHeight == 0) {
+            int channels = 0;
+            pixels = stbi_load_from_memory(
+                reinterpret_cast<const stbi_uc*>(embedded->pcData),
+                static_cast<int>(embedded->mWidth), &width, &height, &channels, 4);
+            outHasAlpha = (channels == 4);
+        } else {
+            width = static_cast<int>(embedded->mWidth);
+            height = static_cast<int>(embedded->mHeight);
+            decoded.resize(static_cast<size_t>(width) * height * 4);
+            for (size_t i = 0; i < static_cast<size_t>(width) * height; ++i) {
+                decoded[i * 4 + 0] = embedded->pcData[i].r;
+                decoded[i * 4 + 1] = embedded->pcData[i].g;
+                decoded[i * 4 + 2] = embedded->pcData[i].b;
+                decoded[i * 4 + 3] = embedded->pcData[i].a;
+                if (embedded->pcData[i].a < 255) outHasAlpha = true;
+            }
+            pixels = decoded.data();
+        }
+
+        if (!pixels || width <= 0 || height <= 0) {
+            if (embedded->mHeight == 0 && pixels) stbi_image_free(pixels);
+            return 0;
+        }
+
+        GLuint texID = 0;
+        glGenTextures(1, &texID);
+        glBindTexture(GL_TEXTURE_2D, texID);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8,
+                     width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        glGenerateMipmap(GL_TEXTURE_2D);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glBindTexture(GL_TEXTURE_2D, 0);
+
+        if (embedded->mHeight == 0) stbi_image_free(pixels);
+        m_OwnedTextures.push_back(texID);
+        return texID;
+    };
     for (unsigned int i = 0; i < scene->mNumMaterials; ++i) {
         aiMaterial* mat = scene->mMaterials[i];
         MatInfo& mi = materials[i];
@@ -418,6 +482,11 @@ void DeveloperMode::LoadSingleOBJ(const std::string& rootDir, const std::string&
             mi.albedoTex = LoadTextureCached(resolvedAlbedo, true, dummyAlpha);
             mi.hasAlbedo = (mi.albedoTex != 0);
             mi.diffuseColor = glm::vec3(1.0f); // Let texture define true albedo
+        } else if (texPath.length > 0 && texPath.C_Str()[0] == '*') {
+            bool embeddedAlpha = false;
+            mi.albedoTex = loadEmbeddedTexture(texPath.C_Str(), true, embeddedAlpha);
+            mi.hasAlbedo = (mi.albedoTex != 0);
+            if (mi.hasAlbedo) mi.diffuseColor = glm::vec3(1.0f);
         }
 
         std::string resolvedOpacity;
@@ -431,6 +500,10 @@ void DeveloperMode::LoadSingleOBJ(const std::string& rootDir, const std::string&
         if (!resolvedOpacity.empty()) {
             bool dummyAlpha = false;
             mi.opacityTex = LoadTextureCached(resolvedOpacity, false, dummyAlpha);
+            mi.hasOpacity = (mi.opacityTex != 0);
+        } else if (opPath.length > 0 && opPath.C_Str()[0] == '*') {
+            bool embeddedAlpha = false;
+            mi.opacityTex = loadEmbeddedTexture(opPath.C_Str(), false, embeddedAlpha);
             mi.hasOpacity = (mi.opacityTex != 0);
         }
     }
@@ -446,6 +519,7 @@ void DeveloperMode::LoadSingleOBJ(const std::string& rootDir, const std::string&
         glm::vec3 maxB;
         int triangles;
         GLuint previewTex;
+        std::shared_ptr<std::vector<glm::vec3>> tris; // raw-space triangles (3 verts each) for collider fitting
     };
 
     auto uploadMesh = [&](unsigned int meshIdx, const glm::mat4& xform) -> PoolRef {
@@ -510,16 +584,28 @@ void DeveloperMode::LoadSingleOBJ(const std::string& rootDir, const std::string&
         glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(ObjVertex), (void*)offsetof(ObjVertex, uv));
         glBindVertexArray(0);
 
-        int idx = static_cast<int>(m_MeshPool.size());
+        auto colTris = std::make_shared<std::vector<glm::vec3>>();
+        colTris->reserve(static_cast<size_t>(m->mNumFaces) * 3);
+        for (unsigned int f = 0; f < m->mNumFaces; ++f) {
+            const aiFace& face = m->mFaces[f];
+            if (face.mNumIndices != 3) continue;
+            if (face.mIndices[0] >= verts.size() || face.mIndices[1] >= verts.size() ||
+                face.mIndices[2] >= verts.size()) continue;
+            colTris->push_back(verts[face.mIndices[0]].pos);
+            colTris->push_back(verts[face.mIndices[1]].pos);
+            colTris->push_back(verts[face.mIndices[2]].pos);
+        }
+
+        int poolIdx = static_cast<int>(m_MeshPool.size());
         m_MeshPool.push_back(dm);
-        return { idx, mn, mx, static_cast<int>(indices.size() / 3), dm.hasAlbedoTex ? dm.albedoTex : 0 };
+        return { poolIdx, mn, mx, static_cast<int>(indices.size() / 3), dm.hasAlbedoTex ? dm.albedoTex : 0, colTris };
     };
 
     auto registerAsset = [&](const std::string& label, const std::vector<PoolRef>& refs) {
         if (refs.empty()) return;
         DevAsset asset;
         asset.name = label;
-        asset.sourceFile = relObj;
+        asset.sourceFile = relModel;
 
         glm::vec3 mn(1e9f), mx(-1e9f);
         for (const auto& r : refs) {
@@ -531,6 +617,15 @@ void DeveloperMode::LoadSingleOBJ(const std::string& rootDir, const std::string&
         }
         asset.rawMin = mn;
         asset.rawMax = mx;
+
+        // Collision boxes that follow the real geometry (trunk != canopy, hollow rooms stay hollow)
+        {
+            std::vector<glm::vec3> allTris;
+            for (const auto& r : refs) {
+                if (r.tris) allTris.insert(allTris.end(), r.tris->begin(), r.tris->end());
+            }
+            asset.colliders = Collision::BuildColliderBoxes(allTris, mn, mx);
+        }
         // Bottom-center pivot so dragged objects sit cleanly on y = 0 directly under cursor
         asset.pivotShift = glm::vec3(-(mn.x + mx.x) * 0.5f, -mn.y, -(mn.z + mx.z) * 0.5f);
 
@@ -569,12 +664,12 @@ void DeveloperMode::LoadSingleOBJ(const std::string& rootDir, const std::string&
 
             std::string childName = namedChildren[c]->mName.C_Str();
             if (childName.empty() || childName == "default") {
-                childName = objStem + "_Part" + std::to_string(c + 1);
+                childName = modelStem + "_Part" + std::to_string(c + 1);
             }
             registerAsset(childName, childRefs);
         }
         // Also expose the full combined OBJ file
-        registerAsset("[Full] " + objStem, fullRefs);
+        registerAsset("[Full] " + modelStem, fullRefs);
     } else if (scene->mRootNode->mNumMeshes > 1 && namedChildren.empty()) {
         // Meshes sit directly on root with distinct names
         std::vector<PoolRef> fullRefs;
@@ -582,48 +677,60 @@ void DeveloperMode::LoadSingleOBJ(const std::string& rootDir, const std::string&
             PoolRef r = uploadMesh(allPairs[i].first, allPairs[i].second);
             fullRefs.push_back(r);
             std::string mName = scene->mMeshes[allPairs[i].first]->mName.C_Str();
-            if (mName.empty()) mName = objStem + "_" + std::to_string(i + 1);
+            if (mName.empty()) mName = modelStem + "_" + std::to_string(i + 1);
             registerAsset(mName, { r });
         }
-        registerAsset("[Full] " + objStem, fullRefs);
+        registerAsset("[Full] " + modelStem, fullRefs);
     } else {
         // Single unified OBJ model
         std::vector<PoolRef> refs;
         for (const auto& [meshIdx, xf] : allPairs) {
             refs.push_back(uploadMesh(meshIdx, xf));
         }
-        registerAsset(objStem, refs);
+        registerAsset(modelStem, refs);
     }
 
-    std::cout << "[DEVMODE] Loaded OBJ '" << relObj << "' (" << scene->mNumMeshes
+    std::cout << "[DEVMODE] Loaded model '" << relModel << "' (" << scene->mNumMeshes
               << " meshes, " << scene->mNumMaterials << " materials)\n";
 }
 
-void DeveloperMode::ReloadAssets(const std::string& objRootDir) {
+void DeveloperMode::ReloadAssets(const std::string& modelRootDir) {
     ClearAssets();
 
     std::error_code ec;
-    if (!fs::exists(objRootDir, ec)) {
-        fs::create_directories(fs::path(objRootDir) / "Texture", ec);
-        SetStatus("Created " + objRootDir + "/Texture (add .obj/.mtl/.png/.jpg files)");
+    if (!fs::exists(modelRootDir, ec)) {
+        fs::create_directories(fs::path(modelRootDir) / "Texture", ec);
+        SetStatus("Created " + modelRootDir + " (add OBJ/FBX/GLB/GLTF models and textures)");
         return;
     }
 
-    IndexTextures(objRootDir);
+    IndexTextures(modelRootDir);
 
-    std::vector<fs::path> objFiles;
-    for (const auto& entry : fs::recursive_directory_iterator(objRootDir, fs::directory_options::skip_permission_denied, ec)) {
-        if (entry.is_regular_file(ec) && ToLower(entry.path().extension().string()) == ".obj") {
-            objFiles.push_back(entry.path());
-        }
+    // Assimp-supported static model formats. Add formats here as needed.
+    static const std::unordered_map<std::string, bool> supportedExtensions = {
+        {".obj", true}, {".fbx", true}, {".glb", true}, {".gltf", true},
+        {".dae", true}, {".3ds", true}, {".blend", true}, {".ply", true},
+        {".stl", true}, {".x", true}, {".ase", true}, {".ifc", true},
+        {".off", true}, {".md2", true}, {".md3", true}, {".md5mesh", true},
+        {".ms3d", true}, {".lwo", true}, {".lws", true}, {".ac", true},
+        {".cob", true}, {".3mf", true}, {".dxf", true}
+    };
+
+    std::vector<fs::path> modelFiles;
+    for (fs::recursive_directory_iterator it(modelRootDir, fs::directory_options::skip_permission_denied, ec), end;
+         it != end; it.increment(ec)) {
+        if (ec) { ec.clear(); continue; }
+        if (!it->is_regular_file(ec)) continue;
+        const std::string ext = ToLower(it->path().extension().string());
+        if (supportedExtensions.find(ext) != supportedExtensions.end())
+            modelFiles.push_back(it->path());
     }
-    std::sort(objFiles.begin(), objFiles.end());
+    std::sort(modelFiles.begin(), modelFiles.end());
 
-    for (const auto& p : objFiles) {
-        LoadSingleOBJ(objRootDir, p.string());
-    }
+    for (const auto& path : modelFiles)
+        LoadSingleModel(modelRootDir, path.string());
 
-    // Re-link existing placed objects to reloaded asset indices by sourceFile + assetName
+    // Re-link placed objects after reload using relative model path + imported sub-object name.
     for (auto& obj : objects) {
         obj.assetIndex = -1;
         for (size_t i = 0; i < assets.size(); ++i) {
@@ -635,7 +742,7 @@ void DeveloperMode::ReloadAssets(const std::string& objRootDir) {
     }
 
     SetStatus("Loaded " + std::to_string(assets.size()) + " object(s) from " +
-              std::to_string(objFiles.size()) + " OBJ file(s) & " +
+              std::to_string(modelFiles.size()) + " model file(s) & " +
               std::to_string(m_TextureEntries.size()) + " texture(s)");
 }
 
@@ -872,6 +979,7 @@ void DeveloperMode::Update(GLFWwindow* win, float dt, int winW, int winH,
     if (!active) return;
 
     if (m_StatusTimer > 0.0f) m_StatusTimer -= dt;
+    RefreshColliders();
 
     ImGuiIO& io = ImGui::GetIO();
     double mxD = 0.0, myD = 0.0;
@@ -1108,6 +1216,8 @@ void DeveloperMode::DrawUI(int winW, int winH, float fps, const Character& remy,
             ImGui::Checkbox("Telemetry", &showTelemetry);
             ImGui::SameLine();
             ImGui::Checkbox("Wireframe", &wireframe);
+            ImGui::SameLine();
+            ImGui::Checkbox("Colliders", &showColliders);
 
             ImGui::SameLine(0.0f, 18.0f);
             if (ImGui::Button("Focus [F]", ImVec2(84, 32))) FocusSelected();
@@ -1118,7 +1228,7 @@ void DeveloperMode::DrawUI(int winW, int winH, float fps, const Character& remy,
                 editorPitch = -22.0f;
             }
             ImGui::SameLine();
-            if (ImGui::Button("Reload OBJs", ImVec2(98, 32))) ReloadAssets("model/obj");
+            if (ImGui::Button("Reload Models", ImVec2(98, 32))) ReloadAssets("model/obj");
 
             ImGui::EndTabItem();
         }
@@ -1132,7 +1242,7 @@ void DeveloperMode::DrawUI(int winW, int winH, float fps, const Character& remy,
     ImGui::End();
 
     // ------------------------------------------------------------------
-    // 2. LEFT PANEL: TOOLBOX (All OBJs + Textures + Scene Objects)
+    // 2. LEFT PANEL: TOOLBOX (All 3D Models + Textures + Scene Objects)
     // ------------------------------------------------------------------
     ImGui::SetNextWindowPos(ImVec2(0.0f, topH), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(leftW, panelH), ImGuiCond_Always);
@@ -1141,16 +1251,16 @@ void DeveloperMode::DrawUI(int winW, int winH, float fps, const Character& remy,
 
     if (ImGui::Button("Reload", ImVec2(72, 24))) ReloadAssets("model/obj");
     ImGui::SameLine();
-    ImGui::TextDisabled("%zu obj | %zu tex", assets.size(), m_TextureEntries.size());
+    ImGui::TextDisabled("%zu models | %zu tex", assets.size(), m_TextureEntries.size());
     ImGui::SetNextItemWidth(-1.0f);
-    ImGui::InputTextWithHint("##FilterOBJ", "Search object name...", m_SearchFilter, sizeof(m_SearchFilter));
+    ImGui::InputTextWithHint("##FilterModels", "Search object name...", m_SearchFilter, sizeof(m_SearchFilter));
 
     std::string filterLower = ToLower(m_SearchFilter);
     float toolboxListH = panelH * 0.50f;
     ImGui::BeginChild("##AssetList", ImVec2(0.0f, toolboxListH), true);
 
     if (assets.empty()) {
-        ImGui::TextWrapped("No .obj files found in model/obj/. Put trees9.obj, trees9.mtl, or any .obj here and click Reload.");
+        ImGui::TextWrapped("No supported 3D models found in model/obj/. Add .obj, .fbx, .glb, .gltf, .dae, .blend, .ply, or .stl files and click Reload.");
     } else {
         for (size_t i = 0; i < assets.size(); ++i) {
             const DevAsset& a = assets[i];
@@ -1166,7 +1276,7 @@ void DeveloperMode::DrawUI(int winW, int winH, float fps, const Character& remy,
             float rowW = ImGui::GetContentRegionAvail().x;
             float rowH = 38.0f;
 
-            if (ImGui::Selectable("##objRow", isDragged, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(rowW, rowH))) {
+            if (ImGui::Selectable("##modelRow", isDragged, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(rowW, rowH))) {
                 if (ImGui::IsMouseDoubleClicked(0)) {
                     glm::vec3 spawnPos = editorCamPos + GetEditorForward() * 8.0f;
                     spawnPos.y = 0.0f;
@@ -1192,7 +1302,7 @@ void DeveloperMode::DrawUI(int winW, int winH, float fps, const Character& remy,
                 dl->AddRectFilled(ImVec2(rowStart.x + 4, rowStart.y + 3),
                                   ImVec2(rowStart.x + 36, rowStart.y + 35),
                                   IM_COL32(37, 99, 235, 110), 4.0f);
-                dl->AddText(ImVec2(rowStart.x + 10, rowStart.y + 11), IM_COL32(220, 232, 255, 255), "OBJ");
+                dl->AddText(ImVec2(rowStart.x + 10, rowStart.y + 11), IM_COL32(220, 232, 255, 255), "3D");
             }
             dl->AddText(ImVec2(rowStart.x + 44, rowStart.y + 4), IM_COL32(235, 240, 250, 255), a.name.c_str());
             char subInfo[96];
@@ -1204,7 +1314,7 @@ void DeveloperMode::DrawUI(int winW, int winH, float fps, const Character& remy,
     }
     ImGui::EndChild();
 
-    // Compact loaded textures preview from model/obj/Texture/
+    // Compact loaded textures preview from the model root Texture folder/
     if (ImGui::CollapsingHeader("Textures (model/obj/Texture)")) {
         ImGui::BeginChild("##TexStrip", ImVec2(0.0f, 82.0f), true, ImGuiWindowFlags_HorizontalScrollbar);
         for (size_t i = 0; i < m_TextureEntries.size(); ++i) {
@@ -1288,6 +1398,7 @@ void DeveloperMode::DrawUI(int winW, int winH, float fps, const Character& remy,
         ImGui::SameLine();
         if (ImGui::SmallButton("R##scl")) obj.scale = glm::vec3(1.0f);
         ImGui::Checkbox("Uniform Scale", &uniformScale);
+        ImGui::Checkbox("Has Collision", &obj.collisionEnabled);
 
         ImGui::Separator();
         ImGui::TextColored(ImVec4(0.35f, 0.65f, 1.0f, 1.0f), "Material & Config (Vector4)");
@@ -1369,6 +1480,8 @@ void DeveloperMode::DrawUI(int winW, int winH, float fps, const Character& remy,
                     remy.position.x, remy.position.y, remy.position.z, remy.isGrounded ? "Yes" : "No");
         ImGui::Text("Scene: %zu objs | %d draw calls | %d tris",
                     objects.size(), lastDrawCalls, lastTriangles);
+        ImGui::Text("Hitbox: r %.2f  h %.2f  |  %zu collider boxes",
+                    remy.hitbox.radius, remy.hitbox.height, m_WorldBoxes.size());
         if (m_HasHoverHit) {
             ImGui::Text("Ground Hit: (%.2f, %.2f, %.2f)", m_HoverHitPos.x, m_HoverHitPos.y, m_HoverHitPos.z);
         }
@@ -1508,17 +1621,49 @@ void DeveloperMode::BuildDebugLines(std::vector<DevDebugVertex>& depthLines,
         }
 
         if (showAABBs) {
-            // Remy bounds
-            glm::vec3 rMin = remy.position + glm::vec3(-0.35f, 0.0f, -0.35f);
-            glm::vec3 rMax = remy.position + glm::vec3( 0.35f, remy.characterHeight, 0.35f);
-            PushBox(depthLines, rMin, rMax, { 0.25f, 0.95f, 0.55f, 0.9f });
-
             for (size_t i = 0; i < objects.size(); ++i) {
                 glm::vec3 mn, mx;
                 GetObjectWorldAABB(objects[i], mn, mx);
                 bool sel = (static_cast<int>(i) == selectedIndex);
                 PushBox(depthLines, mn, mx, sel ? glm::vec4(1.0f, 0.85f, 0.2f, 1.0f)
                                                 : glm::vec4(0.30f, 0.68f, 1.0f, 0.55f));
+            }
+        }
+    }
+
+    // 1b. Collision debug: Remy's fitted hitbox capsule + every solid collider box
+    if (debugMode && showColliders) {
+        const glm::vec3 base = remy.GetHitboxBase();
+        const float hr = remy.hitbox.radius;
+        const float hh = remy.hitbox.height;
+        const glm::vec4 hc(0.25f, 0.95f, 0.55f, 1.0f);
+        const glm::vec3 U(1, 0, 0), V(0, 0, 1);
+        PushCircle(overlayLines, base + glm::vec3(0, 0.02f, 0), U, V, hr, hc);
+        PushCircle(overlayLines, base + glm::vec3(0, hh * 0.5f, 0), U, V, hr, hc);
+        PushCircle(overlayLines, base + glm::vec3(0, hh, 0), U, V, hr, hc);
+        for (int i = 0; i < 8; ++i) {
+            float a = (static_cast<float>(i) / 8.0f) * 2.0f * kPi;
+            glm::vec3 ring = (U * std::cos(a) + V * std::sin(a)) * hr;
+            PushLine(overlayLines, base + ring + glm::vec3(0, 0.02f, 0), base + ring + glm::vec3(0, hh, 0), hc);
+        }
+
+        const glm::vec4 boxCol(1.0f, 0.55f, 0.10f, 0.85f);
+        for (const auto& wb : m_WorldBoxes) {
+            if (glm::distance(wb.center, editorCamPos) > 80.0f) continue;
+            glm::vec3 cr[8];
+            for (int k = 0; k < 8; ++k) {
+                float sx = (k & 1) ? 1.0f : -1.0f;
+                float sy = (k & 2) ? 1.0f : -1.0f;
+                float sz = (k & 4) ? 1.0f : -1.0f;
+                cr[k] = wb.center + wb.axis[0] * (wb.half.x * sx)
+                                  + wb.axis[1] * (wb.half.y * sy)
+                                  + wb.axis[2] * (wb.half.z * sz);
+            }
+            for (int k = 0; k < 8; ++k) {
+                for (int bit = 0; bit < 3; ++bit) {
+                    int j = k ^ (1 << bit);
+                    if (j > k) PushLine(depthLines, cr[k], cr[j], boxCol);
+                }
             }
         }
     }
@@ -1581,6 +1726,91 @@ void DeveloperMode::BuildDebugLines(std::vector<DevDebugVertex>& depthLines,
     }
 }
 
+void DeveloperMode::RefreshColliders() {
+    std::vector<ColSig> sigs;
+    sigs.reserve(objects.size());
+    for (const auto& o : objects) {
+        ColSig s;
+        s.assetIndex = o.assetIndex;
+        s.enabled = o.collisionEnabled;
+        s.pos = o.position;
+        s.rot = o.rotation;
+        s.scl = o.scale;
+        sigs.push_back(s);
+    }
+    if (!m_CollidersDirty && sigs == m_ColSigs) return;
+
+    m_ColSigs = std::move(sigs);
+    m_CollidersDirty = false;
+    m_WorldBoxes.clear();
+    m_ObjRanges.clear();
+
+    for (const auto& o : objects) {
+        if (!o.collisionEnabled) continue;
+        if (o.assetIndex < 0 || o.assetIndex >= static_cast<int>(assets.size())) continue;
+        const DevAsset& a = assets[o.assetIndex];
+        if (a.colliders.empty()) continue;
+
+        const glm::mat4 model = BuildObjectModelMatrix(o);
+        ObjColRange rg;
+        rg.first = static_cast<int>(m_WorldBoxes.size());
+        rg.mn = glm::vec3(1e9f);
+        rg.mx = glm::vec3(-1e9f);
+        for (const auto& lb : a.colliders) {
+            Collision::WorldBox wb = Collision::MakeWorldBox(model, lb);
+            rg.mn = glm::min(rg.mn, wb.aabbMin);
+            rg.mx = glm::max(rg.mx, wb.aabbMax);
+            m_WorldBoxes.push_back(wb);
+            ++rg.count;
+        }
+        m_ObjRanges.push_back(rg);
+    }
+}
+
+void DeveloperMode::ResolveCharacterCollision(glm::vec3& base, glm::vec3& velocity,
+                                              float radius, float height, bool& grounded) const {
+    if (m_ObjRanges.empty()) return;
+
+    // Capsule = chain of spheres from foot to head, spaced <= radius apart so nothing slips between.
+    const float r = std::max(0.05f, radius);
+    const float span = std::max(0.0f, height - 2.0f * r);
+    const int n = std::max(2, static_cast<int>(std::ceil(span / r)) + 1);
+    const float margin = 0.05f;
+
+    for (int iter = 0; iter < 4; ++iter) {
+        bool any = false;
+        const glm::vec3 qMin = base - glm::vec3(r + margin, margin, r + margin);
+        const glm::vec3 qMax = base + glm::vec3(r + margin, height + margin, r + margin);
+
+        for (const auto& rg : m_ObjRanges) {
+            if (rg.mx.x < qMin.x || rg.mn.x > qMax.x ||
+                rg.mx.y < qMin.y || rg.mn.y > qMax.y ||
+                rg.mx.z < qMin.z || rg.mn.z > qMax.z) continue;
+
+            for (int b = rg.first; b < rg.first + rg.count; ++b) {
+                const Collision::WorldBox& wb = m_WorldBoxes[b];
+                if (wb.aabbMax.x < base.x - r || wb.aabbMin.x > base.x + r ||
+                    wb.aabbMax.z < base.z - r || wb.aabbMin.z > base.z + r ||
+                    wb.aabbMax.y < base.y || wb.aabbMin.y > base.y + height) continue;
+
+                for (int s = 0; s < n; ++s) {
+                    const float cy = r + span * (static_cast<float>(s) / static_cast<float>(n - 1));
+                    const glm::vec3 c(base.x, base.y + cy, base.z);
+                    glm::vec3 push(0.0f), normal(0.0f);
+                    if (!Collision::SphereVsBox(c, r, wb, push, normal)) continue;
+
+                    base += push;
+                    any = true;
+                    const float vn = glm::dot(velocity, normal);
+                    if (vn < 0.0f) velocity -= normal * vn;
+                    if (normal.y > 0.55f && velocity.y <= 0.1f) grounded = true;
+                }
+            }
+        }
+        if (!any) break;
+    }
+}
+
 bool DeveloperMode::SaveScene(const std::string& path) {
     std::ofstream out(path);
     if (!out.is_open()) {
@@ -1602,6 +1832,7 @@ bool DeveloperMode::SaveScene(const std::string& path) {
         out << o.colorTint.x << " " << o.colorTint.y << " " << o.colorTint.z << " " << o.colorTint.w << "\n";
         out << o.materialParams.x << " " << o.materialParams.y << " " << o.materialParams.z << " " << o.materialParams.w << "\n";
         out << o.customVec4.x << " " << o.customVec4.y << " " << o.customVec4.z << " " << o.customVec4.w << "\n";
+        out << "COLLIDE " << (o.collisionEnabled ? 1 : 0) << "\n";
     }
     SetStatus("Saved " + std::to_string(objects.size()) + " object(s) to " + path);
     return true;
@@ -1646,8 +1877,14 @@ bool DeveloperMode::LoadScene(const std::string& path) {
                 }
             }
             objects.push_back(std::move(o));
+        } else if (tag == "COLLIDE") {
+            // Optional per-object record written after each OBJ (old scene files simply don't have it)
+            int enabled = 1;
+            in >> enabled;
+            if (!objects.empty()) objects.back().collisionEnabled = (enabled != 0);
         }
     }
+    m_CollidersDirty = true;
     SetStatus("Loaded " + std::to_string(objects.size()) + " object(s) from " + path);
     return true;
-}
+}
