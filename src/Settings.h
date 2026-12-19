@@ -16,6 +16,7 @@ struct Settings {
 
     int shadowResolution = 2048;
     int msaaSamples = 4;
+    float renderDistance = 500.0f; // Camera far-plane draw distance (100m - 2000m)
     float fogDensity = 0.008f;
     bool enableBloom = true;
     bool enableSSAO = true;

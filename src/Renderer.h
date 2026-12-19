@@ -9,6 +9,8 @@
 #include "World.h"
 
 class DeveloperMode;
+class Weapon;
+class NPCManager;
 
 class Renderer {
 public:
@@ -16,7 +18,9 @@ public:
     void Resize(int displayW, int displayH, float renderScale);
     void RebuildShadowMap(int resolution);
     void RenderScene(const Character& remy, const World& world, const Camera& camera,
-                     const Settings& settings, DeveloperMode* devMode = nullptr);
+                     const Settings& settings, DeveloperMode* devMode = nullptr,
+                     const Weapon* weapon = nullptr, const glm::mat4* weaponWorldMat = nullptr,
+                     const NPCManager* npcs = nullptr);
     void Shutdown();
 
 private:
@@ -25,6 +29,8 @@ private:
     GLuint m_ShadowShader  = 0;
     GLuint m_PostShader    = 0;
     GLuint m_DebugShader   = 0;
+    GLuint m_TerrainShader = 0;
+    GLuint m_GrassShader   = 0;
 
     GLuint m_ShadowFBO = 0;
     GLuint m_ShadowMap = 0;

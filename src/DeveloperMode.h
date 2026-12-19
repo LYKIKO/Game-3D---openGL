@@ -10,12 +10,14 @@
 #include "Character.h"
 #include "Camera.h"
 #include "Collision.h"
+#include "World.h"
 
 enum class DevTool {
     Select = 0,
     Move = 1,
     Rotate = 2,
-    Scale = 3
+    Scale = 3,
+    Terrain = 4   // Fill Grass / Mountain / sculpt brushes
 };
 
 struct DevMesh {
@@ -100,6 +102,17 @@ public:
     bool uniformScale = false;
     bool showColliders = true;   // Debug Mode: draw character hitbox + object colliders
 
+    // Terrain tool (Roblox-Studio style Fill / Sculpt). `world` is set by Game.
+    World* world = nullptr;
+    TerrainBrush terrainBrush = TerrainBrush::FillGrass;
+    float brushRadius = 12.0f;
+    float brushStrength = 1.0f;
+    float brushSoftness = 0.5f;
+    bool  brushSquare = false;
+    float mountainHeight = 18.0f;
+    float mountainRoughness = 0.6f;
+    unsigned mountainSeed = 1;
+
     DevTool tool = DevTool::Move;
     DevEnvironment env;
 
@@ -160,6 +173,8 @@ public:
     // Removes the velocity component pointing into surfaces and sets `grounded` when standing on top.
     void ResolveCharacterCollision(glm::vec3& base, glm::vec3& velocity,
                                    float radius, float height, bool& grounded) const;
+    bool RaycastColliders(const glm::vec3& origin, const glm::vec3& dir, float maxDist,
+                          float& outT, glm::vec3& outHit, glm::vec3& outNormal) const;
     size_t GetColliderBoxCount() const { return m_WorldBoxes.size(); }
 
 private:
@@ -196,13 +211,13 @@ private:
     std::unordered_map<std::string, std::string> m_TexByLowerStem;
 
     int m_NextObjectId = 1;
-    int m_ActiveRibbonTab = 0; // 0 = Home, 1 = View
+    int m_ActiveRibbonTab = 0; // 0 = Home, 1 = View, 2 = Terrain
     char m_SearchFilter[128] = {};
     std::string m_StatusMessage;
     float m_StatusTimer = 0.0f;
 
     // Layout rects (updated every DrawUI frame for accurate viewport hit tests)
-    float m_TopBarHeight = 92.0f;
+    float m_TopBarHeight = 132.0f;
     float m_LeftPanelWidth = 278.0f;
     float m_RightPanelWidth = 304.0f;
 
@@ -210,7 +225,7 @@ private:
     bool m_RmbLooking = false;
     double m_LastMouseX = 0.0;
     double m_LastMouseY = 0.0;
-    bool m_HotkeysPrev[5] = {}; // Q, 1, 2, 3, F
+    bool m_HotkeysPrev[6] = {}; // Q, 1, 2, 3, F, 4
     bool m_DelPrev = false;
 
     // Drag-and-drop from Toolbox to Map
@@ -227,11 +242,22 @@ private:
     glm::vec3 m_DragStartRot = glm::vec3(0.0f);
     glm::vec3 m_DragStartScale = glm::vec3(1.0f);
 
+    // Terrain brush state
+    bool m_HasBrushPos = false;
+    glm::vec3 m_BrushPos = glm::vec3(0.0f);
+    bool m_TerrainStroking = false;
+    bool m_TerrainPrevLmb = false;
+    float m_FlattenHeight = 0.0f;
+
     // Last ground raycast hit (for Telemetry HUD)
     bool m_HasHoverHit = false;
     glm::vec3 m_HoverHitPos = glm::vec3(0.0f);
 
     bool IsPointInViewport(float mx, float my, int winW, int winH) const;
+    bool IntersectTerrain(const DevRay& ray, glm::vec3& outHit) const;
+    float GroundY(float x, float z) const;
+    void HandleTerrainTool(GLFWwindow* win, const DevRay& ray, bool inViewport, float dt);
+    void DrawTerrainPanel();
     DevRay BuildRay(float mx, float my, int winW, int winH) const;
     bool IntersectRayPlaneY(const DevRay& ray, float planeY, glm::vec3& outHit) const;
     bool IntersectRayPlane(const DevRay& ray, const glm::vec3& planePos,
@@ -250,4 +276,4 @@ private:
     void SetStatus(const std::string& msg, float duration = 3.0f);
     void DrawMeshList(const DevObject& obj, GLuint shaderProgram, bool shadowPass,
                       const glm::vec4& overrideTint, int& drawCalls, int& triangles) const;
-};
+};

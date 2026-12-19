@@ -1,6 +1,8 @@
 // src/Renderer.cpp
 #include "Renderer.h"
 #include "DeveloperMode.h"
+#include "Weapon.h"
+#include "NPC.h"
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <fstream>
@@ -15,8 +17,11 @@ bool Renderer::Init(const Settings& settings) {
     m_ShadowShader  = LoadShaderProgram("shaders/shadow.vert",  "shaders/shadow.frag");
     m_PostShader    = LoadShaderProgram("shaders/postprocess.vert", "shaders/postprocess.frag");
     m_DebugShader   = LoadShaderProgram("shaders/debug.vert",   "shaders/debug.frag");
+    m_TerrainShader = LoadShaderProgram("shaders/terrain.vert", "shaders/terrain.frag");
+    m_GrassShader   = LoadShaderProgram("shaders/grass.vert",   "shaders/grass.frag");
 
-    if (!m_SkinnedShader || !m_StaticShader || !m_ShadowShader || !m_PostShader || !m_DebugShader) {
+    if (!m_SkinnedShader || !m_StaticShader || !m_ShadowShader || !m_PostShader || !m_DebugShader ||
+        !m_TerrainShader || !m_GrassShader) {
         std::cerr << "[RENDERER] One or more shaders failed to compile.\n";
         return false;
     }
@@ -46,7 +51,9 @@ void Renderer::RebuildShadowMap(int resolution) {
 }
 
 void Renderer::RenderScene(const Character& remy, const World& world, const Camera& camera,
-                           const Settings& settings, DeveloperMode* devMode) {
+                           const Settings& settings, DeveloperMode* devMode,
+                           const Weapon* weapon, const glm::mat4* weaponWorldMat,
+                           const NPCManager* npcs) {
     bool inDev = (devMode && devMode->active);
 
     glm::vec3 camPos    = inDev ? devMode->editorCamPos : camera.position;
@@ -101,6 +108,13 @@ void Renderer::RenderScene(const Character& remy, const World& world, const Came
     glUniformMatrix4fv(glGetUniformLocation(m_ShadowShader, "uModel"), 1, GL_FALSE, glm::value_ptr(remyModel));
     remy.DrawDepth();
 
+    if (weapon && weaponWorldMat && weapon->equipped) {
+        weapon->DrawDepth(m_ShadowShader, *weaponWorldMat);
+    }
+    if (npcs) {
+        npcs->DrawShadowPass(m_ShadowShader, remy);
+    }
+
     if (devMode) {
         devMode->DrawShadowPass(m_ShadowShader, drawCalls, triangles);
     }
@@ -116,12 +130,64 @@ void Renderer::RenderScene(const Character& remy, const World& world, const Came
     }
 
     float aspect = static_cast<float>(m_RenderW) / static_cast<float>(std::max(1, m_RenderH));
-    glm::mat4 proj = glm::perspective(glm::radians(camFov), aspect, camNear, 600.0f);
+    float farPlane = std::max(100.0f, settings.renderDistance);
+    glm::mat4 proj = glm::perspective(glm::radians(camFov), aspect, camNear, farPlane);
 
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, m_ShadowMap);
 
-    // Draw flat grass world
+    // Draw sculpted terrain (grass / dirt / rock / snow blend)
+    glUseProgram(m_TerrainShader);
+    glUniformMatrix4fv(glGetUniformLocation(m_TerrainShader, "uView"), 1, GL_FALSE, glm::value_ptr(view));
+    glUniformMatrix4fv(glGetUniformLocation(m_TerrainShader, "uProjection"), 1, GL_FALSE, glm::value_ptr(proj));
+    glUniformMatrix4fv(glGetUniformLocation(m_TerrainShader, "uLightSpaceMatrix"), 1, GL_FALSE, glm::value_ptr(lightSpace));
+    glUniform1i(glGetUniformLocation(m_TerrainShader, "uShadowMap"), 0);
+    glUniform3fv(glGetUniformLocation(m_TerrainShader, "uCamPos"), 1, glm::value_ptr(camPos));
+    glUniform3fv(glGetUniformLocation(m_TerrainShader, "uLightDir"), 1, glm::value_ptr(lightDir));
+    glUniform3fv(glGetUniformLocation(m_TerrainShader, "uLightColor"), 1, glm::value_ptr(lightColor));
+    glUniform3fv(glGetUniformLocation(m_TerrainShader, "uFogColor"), 1, glm::value_ptr(fogColor));
+    glUniform1f(glGetUniformLocation(m_TerrainShader, "uFogDensity"), settings.fogDensity);
+    world.Draw();
+    ++drawCalls;
+
+    // Draw animated grass (GPU instanced, per-vertex wind + blade height + player interaction)
+    if (world.grass.enabled && !(inDev && devMode->wireframe)) {
+        const GLboolean cullWasOn = glIsEnabled(GL_CULL_FACE);
+        glDisable(GL_CULL_FACE);
+        glUseProgram(m_GrassShader);
+        glUniformMatrix4fv(glGetUniformLocation(m_GrassShader, "uView"), 1, GL_FALSE, glm::value_ptr(view));
+        glUniformMatrix4fv(glGetUniformLocation(m_GrassShader, "uProjection"), 1, GL_FALSE, glm::value_ptr(proj));
+        glUniformMatrix4fv(glGetUniformLocation(m_GrassShader, "uLightSpaceMatrix"), 1, GL_FALSE, glm::value_ptr(lightSpace));
+        glUniform1i(glGetUniformLocation(m_GrassShader, "uShadowMap"), 0);
+        glUniform1i(glGetUniformLocation(m_GrassShader, "uTerrainTex"), 4);
+        glUniform1i(glGetUniformLocation(m_GrassShader, "uGrassWindTex"), 5);
+        glUniform1f(glGetUniformLocation(m_GrassShader, "uTerrainSize"), world.GetSize());
+        glUniform1f(glGetUniformLocation(m_GrassShader, "uTerrainRes"), world.GetResolution());
+        glUniform3fv(glGetUniformLocation(m_GrassShader, "uCamPos"), 1, glm::value_ptr(camPos));
+        glUniform3fv(glGetUniformLocation(m_GrassShader, "uPlayerPos"), 1, glm::value_ptr(remy.position));
+        glUniform1f(glGetUniformLocation(m_GrassShader, "uTime"), static_cast<float>(glfwGetTime()));
+        const float maxDist = 0.5f * World::kGrassPatchCells * World::kGrassCellSize - 1.0f;
+        glUniform1f(glGetUniformLocation(m_GrassShader, "uDrawDist"), std::min(settings.renderDistance, maxDist));
+        glUniform1f(glGetUniformLocation(m_GrassShader, "uCellSize"), World::kGrassCellSize);
+        glUniform1i(glGetUniformLocation(m_GrassShader, "uPatchCells"), World::kGrassPatchCells);
+        glUniform3fv(glGetUniformLocation(m_GrassShader, "uLightDir"), 1, glm::value_ptr(lightDir));
+        glUniform3fv(glGetUniformLocation(m_GrassShader, "uLightColor"), 1, glm::value_ptr(lightColor));
+        glUniform3fv(glGetUniformLocation(m_GrassShader, "uFogColor"), 1, glm::value_ptr(fogColor));
+        glUniform1f(glGetUniformLocation(m_GrassShader, "uFogDensity"), settings.fogDensity);
+        world.BindTerrainData(4);
+        world.BindGrassWindData(5);
+        glActiveTexture(GL_TEXTURE0);
+        world.DrawGrass();
+        ++drawCalls;
+        glActiveTexture(GL_TEXTURE5);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glActiveTexture(GL_TEXTURE4);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glActiveTexture(GL_TEXTURE0);
+        if (cullWasOn) glEnable(GL_CULL_FACE);
+    }
+
+    // Static shader state (used by placed objects below)
     glUseProgram(m_StaticShader);
     glUniformMatrix4fv(glGetUniformLocation(m_StaticShader, "uModel"), 1, GL_FALSE, glm::value_ptr(worldModel));
     glUniformMatrix4fv(glGetUniformLocation(m_StaticShader, "uView"), 1, GL_FALSE, glm::value_ptr(view));
@@ -142,8 +208,6 @@ void Renderer::RenderScene(const Character& remy, const World& world, const Came
     glUniform1f(glGetUniformLocation(m_StaticShader, "uRoughness"), 0.85f);
     glUniform3fv(glGetUniformLocation(m_StaticShader, "uFogColor"), 1, glm::value_ptr(fogColor));
     glUniform1f(glGetUniformLocation(m_StaticShader, "uFogDensity"), settings.fogDensity);
-    world.Draw();
-    ++drawCalls;
 
     // Draw opaque placed objects in world (visible both in F8 Dev Mode and in Gameplay!)
     if (devMode) {
@@ -182,6 +246,16 @@ void Renderer::RenderScene(const Character& remy, const World& world, const Came
     }
     remy.Draw(m_SkinnedShader);
 
+    if (npcs) {
+        npcs->DrawOpaquePass(m_SkinnedShader, remy);
+    }
+
+    if (weapon && weaponWorldMat && weapon->equipped) {
+        glUseProgram(m_StaticShader);
+        weapon->Draw(m_StaticShader, *weaponWorldMat);
+        ++drawCalls;
+    }
+
     // Draw semi-transparent placed objects & drag-drop ghost preview
     if (devMode) {
         glUseProgram(m_StaticShader);
@@ -193,7 +267,16 @@ void Renderer::RenderScene(const Character& remy, const World& world, const Came
     // Restore polygon fill mode before debug lines, post-processing, and ImGui
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 
-    // 2b. 3D Debug Grid, AABBs, Placement Ring & Gizmos
+    // 2b. Weapon Tracers, Muzzle Flash, Impact Sparks (depth-tested)
+    if (weapon && weaponWorldMat) {
+        std::vector<DevDebugVertex> fxLines;
+        weapon->BuildFxLines(fxLines, *weaponWorldMat);
+        if (!fxLines.empty()) {
+            FlushDebugLines(proj * view, fxLines, true);
+        }
+    }
+
+    // 2c. 3D Debug Grid, AABBs, Placement Ring & Gizmos
     if (inDev) {
         std::vector<DevDebugVertex> depthLines;
         std::vector<DevDebugVertex> overlayLines;
@@ -390,6 +473,8 @@ void Renderer::Shutdown() {
     glDeleteProgram(m_ShadowShader);
     glDeleteProgram(m_PostShader);
     glDeleteProgram(m_DebugShader);
+    glDeleteProgram(m_TerrainShader);
+    glDeleteProgram(m_GrassShader);
     glDeleteFramebuffers(1, &m_ShadowFBO);
     glDeleteTextures(1, &m_ShadowMap);
     glDeleteFramebuffers(1, &m_HdrFBO);

@@ -25,13 +25,21 @@ struct SkinnedMesh {
     float metallic = 0.0f;
 };
 
-enum class AnimState { Idle, Walk, Run, Jump, SwimIdle, Swimming };
+enum class AnimState { Idle, Walk, Run, Jump, SwimIdle, Swimming, RifleIdle, RifleAim, RifleFire };
 
 // Vertical capsule fitted to the loaded mesh (see Character::ComputeHitbox).
 struct CharacterHitbox {
     float radius = 0.30f;                    // world units (already includes autoScale)
     float height = 1.78f;                    // feet to top of head
     glm::vec2 centerOffset = glm::vec2(0.0f); // XZ offset of the capsule axis from the model origin, before yaw
+};
+
+struct HandGripWorld {
+    bool hasRight = false;
+    bool hasLeft = false;
+    glm::vec3 rightGrip = glm::vec3(0.0f);     // exact right palm/fingers center (pistol grip)
+    glm::vec3 leftHandguard = glm::vec3(0.0f); // exact left palm cradle center (wooden handguard)
+    glm::mat4 rightHandMat = glm::mat4(1.0f);
 };
 
 class Character {
@@ -60,9 +68,14 @@ public:
 
     bool LoadModel(const std::string& path);
     bool LoadAnimations();
-    void SetState(AnimState state);
+    void SetState(AnimState state, bool restartIfSame = false);
     void Update(float dt);
     glm::vec3 GetHeadWorldPos() const;
+    bool GetRightHandWorldMatrix(glm::mat4& outWorldMat) const;
+    bool GetHandGripWorld(HandGripWorld& out) const;
+    const AssimpNodeData* GetRootNode() const { return &m_RootNode; }
+    const glm::mat4& GetGlobalInverse() const { return m_GlobalInverse; }
+    AnimationClip* GetClip(AnimState state);
     void Draw(GLuint shaderProgram) const;
     void DrawDepth() const;
     void Destroy();

@@ -55,6 +55,7 @@ bool Save(const Settings& s, const UiPrefsSave* ui, const std::string& path) {
         out << "version=1\n";
         out << "preset=" << static_cast<int>(s.preset) << "\n";
         out << "render_scale=" << s.renderScale << "\n";
+        out << "render_distance=" << s.renderDistance << "\n";
         out << "shadow_resolution=" << s.shadowResolution << "\n";
         out << "enable_bloom=" << (s.enableBloom ? 1 : 0) << "\n";
         out << "enable_vsync=" << (s.enableVSync ? 1 : 0) << "\n";
@@ -101,8 +102,9 @@ bool Load(Settings& s, UiPrefsSave* ui, const std::string& path) {
         std::string key = line.substr(0, eq);
         std::string val = line.substr(eq + 1);
 
-        if (key == "preset")            presetVal = std::atoi(val.c_str());
+        if (key == "preset")                 presetVal = std::atoi(val.c_str());
         else if (key == "render_scale")      s.renderScale = static_cast<float>(std::atof(val.c_str()));
+        else if (key == "render_distance")   s.renderDistance = static_cast<float>(std::atof(val.c_str()));
         else if (key == "shadow_resolution") s.shadowResolution = std::atoi(val.c_str());
         else if (key == "enable_bloom")      s.enableBloom = (std::atoi(val.c_str()) != 0);
         else if (key == "enable_vsync")      s.enableVSync = (std::atoi(val.c_str()) != 0);
@@ -119,6 +121,7 @@ bool Load(Settings& s, UiPrefsSave* ui, const std::string& path) {
 
     s.preset = static_cast<GraphicsPreset>(ClampPreset(presetVal));
     s.renderScale = std::isfinite(s.renderScale) ? std::clamp(s.renderScale, 0.50f, 2.00f) : 1.0f;
+    s.renderDistance = std::isfinite(s.renderDistance) ? std::clamp(s.renderDistance, 100.0f, 2000.0f) : 500.0f;
     s.shadowResolution = ClampShadowRes(s.shadowResolution);
     s.fogDensity = std::isfinite(s.fogDensity) ? std::clamp(s.fogDensity, 0.0f, 0.03f) : 0.005f;
     s.fpsLimit = std::clamp(s.fpsLimit, 0, 240);
@@ -130,4 +133,4 @@ bool Load(Settings& s, UiPrefsSave* ui, const std::string& path) {
     return true;
 }
 
-} // namespace SettingsIO
+} // namespace SettingsIO   

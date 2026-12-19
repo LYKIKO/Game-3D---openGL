@@ -479,10 +479,13 @@ bool Character::LoadAnimations() {
     const std::vector<AnimSpec> specs = {
         { AnimState::SwimIdle, "swim_idle", { "swim_idle", "swim idle", "swimidle", "treading water", "treading" }, {} },
         { AnimState::Swimming, "Swimming",  { "swimming", "swim" }, { "idle" } },
-        { AnimState::Idle,     "idle",      { "idle" }, { "swim" } },
-        { AnimState::Walk,     "walk",      { "walk", "walking" }, { "swim" } },
-        { AnimState::Run,      "run",       { "run", "running", "fast run", "sprint" }, { "swim" } },
-        { AnimState::Jump,     "jump",      { "jump", "jumping" }, { "swim" } },
+        { AnimState::Idle,      "idle",       { "idle" }, { "swim", "rifle" } },
+        { AnimState::Walk,      "walk",       { "walk", "walking" }, { "swim", "rifle" } },
+        { AnimState::Run,       "run",        { "run", "running", "fast run", "sprint" }, { "swim", "rifle" } },
+        { AnimState::Jump,      "jump",       { "jump", "jumping" }, { "swim", "rifle" } },
+        { AnimState::RifleIdle, "rifle_idle", { "rifle_idle", "rifle idle" }, {} },
+        { AnimState::RifleAim,  "rifle_aim",  { "rifle_aim", "rifle aim" }, {} },
+        { AnimState::RifleFire, "rifle_fire", { "rifle_fire", "rifle fire" }, {} },
     };
 
     bool anyLoaded = false;
@@ -514,7 +517,7 @@ bool Character::LoadAnimations() {
     return anyLoaded;
 }
 
-void Character::SetState(AnimState state) {
+void Character::SetState(AnimState state, bool restartIfSame) {
     auto it = m_Clips.find(state);
     if (it == m_Clips.end()) {
         currentState = state;
@@ -523,14 +526,63 @@ void Character::SetState(AnimState state) {
 
     AnimationClip* targetClip = &it->second;
     if (state == currentState && animator.GetActiveClip() == targetClip) {
+        if (restartIfSame) animator.RestartCurrent();
         return;
     }
 
     currentState = state;
-    bool loop = (state != AnimState::Jump);
+    bool loop = (state != AnimState::Jump && state != AnimState::RifleFire);
     float speed = (state == AnimState::Run) ? 1.15f : 1.0f;
-    float fadeDuration = (state == AnimState::Idle || state == AnimState::SwimIdle) ? 0.14f : 0.18f;
+    float fadeDuration = 0.16f;
+    if (state == AnimState::Idle || state == AnimState::SwimIdle) fadeDuration = 0.14f;
+    else if (state == AnimState::RifleFire) fadeDuration = 0.05f;
+    else if (state == AnimState::RifleAim || state == AnimState::RifleIdle) fadeDuration = 0.12f;
     animator.CrossFadeTo(targetClip, fadeDuration, loop, speed);
+}
+
+AnimationClip* Character::GetClip(AnimState state) {
+    auto it = m_Clips.find(state);
+    return (it != m_Clips.end()) ? &it->second : nullptr;
+}
+
+bool Character::GetRightHandWorldMatrix(glm::mat4& outWorldMat) const {
+    if (!animator.hasRightHandMat) return false;
+    glm::mat4 model = glm::translate(glm::mat4(1.0f), position + glm::vec3(0.0f, groundOffsetY, 0.0f));
+    model = glm::rotate(model, glm::radians(yaw), glm::vec3(0.0f, 1.0f, 0.0f));
+    model = glm::scale(model, glm::vec3(autoScale));
+    outWorldMat = model * animator.rightHandModelMat;
+    return true;
+}
+
+bool Character::GetHandGripWorld(HandGripWorld& out) const {
+    out = HandGripWorld{};
+    if (!animator.hasRightHandMat) return false;
+
+    glm::mat4 model = glm::translate(glm::mat4(1.0f), position + glm::vec3(0.0f, groundOffsetY, 0.0f));
+    model = glm::rotate(model, glm::radians(yaw), glm::vec3(0.0f, 1.0f, 0.0f));
+    model = glm::scale(model, glm::vec3(autoScale));
+
+    out.rightHandMat = model * animator.rightHandModelMat;
+    glm::vec3 rWrist = glm::vec3(model * glm::vec4(animator.rightHandModelPos, 1.0f));
+    if (animator.hasRightPalm) {
+        glm::vec3 rMid = glm::vec3(model * glm::vec4(animator.rightPalmModelPos, 1.0f));
+        out.rightGrip = glm::mix(rWrist, rMid, 0.55f);
+    } else {
+        out.rightGrip = rWrist;
+    }
+    out.hasRight = true;
+
+    if (animator.hasLeftHand) {
+        glm::vec3 lWrist = glm::vec3(model * glm::vec4(animator.leftHandModelPos, 1.0f));
+        if (animator.hasLeftPalm) {
+            glm::vec3 lMid = glm::vec3(model * glm::vec4(animator.leftPalmModelPos, 1.0f));
+            out.leftHandguard = glm::mix(lWrist, lMid, 0.55f);
+        } else {
+            out.leftHandguard = lWrist;
+        }
+        out.hasLeft = true;
+    }
+    return true;
 }
 
 void Character::Update(float dt) {

@@ -342,6 +342,7 @@ void UI::ShowToast(const char* message, float duration) {
 void UI::CaptureSnapshot(const Settings& settings) {
     m_Snapshot.presetIndex      = static_cast<int>(settings.preset);
     m_Snapshot.renderScale      = settings.renderScale;
+    m_Snapshot.renderDistance   = settings.renderDistance;
     m_Snapshot.shadowResolution = settings.shadowResolution;
     m_Snapshot.enableBloom      = settings.enableBloom;
     m_Snapshot.enableVSync      = settings.enableVSync;
@@ -353,6 +354,7 @@ void UI::CaptureSnapshot(const Settings& settings) {
 void UI::RestoreSnapshot(Settings& settings, bool& settingsChanged) {
     settings.preset           = static_cast<GraphicsPreset>(m_Snapshot.presetIndex);
     settings.renderScale      = m_Snapshot.renderScale;
+    settings.renderDistance   = m_Snapshot.renderDistance;
     settings.shadowResolution = m_Snapshot.shadowResolution;
     settings.enableBloom      = m_Snapshot.enableBloom;
     settings.enableVSync      = m_Snapshot.enableVSync;
@@ -394,7 +396,8 @@ void UI::BeginFrame() {
 
 void UI::Draw(GameState& state, GameState returnState, Settings& settings,
               bool& quitRequested, bool& settingsChanged,
-              float fps, const char* animName, const char* camModeName) {
+              float fps, const char* animName, const char* camModeName,
+              const ShooterHudState* shooter) {
     ImGuiIO& io = ImGui::GetIO();
     ImGuiViewport* viewport = ImGui::GetMainViewport();
 
@@ -433,7 +436,7 @@ void UI::Draw(GameState& state, GameState returnState, Settings& settings,
     const float s = ComputeScale(viewport->Size.y);
 
     if (state == GameState::Playing) {
-        DrawHUD(fps, animName, camModeName, s);
+        DrawHUD(fps, animName, camModeName, s, shooter);
         DrawToast(s);
         m_JustEnteredState = false;
         return;
@@ -459,7 +462,8 @@ void UI::Draw(GameState& state, GameState returnState, Settings& settings,
     } else if (state == GameState::Paused) {
         DrawPausedMenu(state, quitRequested, fps, animName, camModeName, s, dt);
     } else if (state == GameState::SettingsMenu) {
-        DrawSettingsMenu(state, returnState, settings, settingsChanged, fps, s, dt);
+        DrawSettingsMenu(state, returnState, settings, settingsChanged, fps, s, dt,
+                         shooter ? shooter->cameraCfg : nullptr);
     }
 
     ImGui::End();
@@ -715,7 +719,8 @@ void UI::DrawPausedMenu(GameState& state, bool& quitRequested,
 }
 
 void UI::DrawSettingsMenu(GameState& state, GameState returnState, Settings& settings,
-                          bool& settingsChanged, float fps, float s, float dt) {
+                          bool& settingsChanged, float fps, float s, float dt,
+                          CameraSettings* cameraCfg) {
     ImGuiViewport* vp = ImGui::GetMainViewport();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ThemePalette& theme = kThemes[std::clamp(m_AccentIndex, 0, kThemeCount - 1)];
@@ -769,12 +774,12 @@ void UI::DrawSettingsMenu(GameState& state, GameState returnState, Settings& set
                   m_SettingsDirty ? "Modified" : "Applied");
     y += 66.0f * s;
 
-    const char* tabLabels[3] = { "Graphics", "Performance", "Interface" };
-    const SettingsTab tabEnums[3] = { SettingsTab::Graphics, SettingsTab::Performance, SettingsTab::Interface };
+    const char* tabLabels[4] = { "Graphics", "Performance", "Camera", "Interface" };
+    const SettingsTab tabEnums[4] = { SettingsTab::Graphics, SettingsTab::Performance, SettingsTab::Camera, SettingsTab::Interface };
     float tx = leftPad;
     const float tabH = 34.0f * s;
 
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         ImVec2 tSz = MeasureText(m_FontSemiBold, m_BaseSemiPx * 0.96f * s, tabLabels[i]);
         float tw = tSz.x + 8.0f * s;
         ImVec2 tMin(tx, y);
@@ -956,6 +961,16 @@ void UI::DrawSettingsMenu(GameState& state, GameState returnState, Settings& set
         }
         ry += 58.0f * s + gap;
 
+        char rdBuf[32];
+        std::snprintf(rdBuf, sizeof(rdBuf), "%.0f m", settings.renderDistance);
+        if (DrawHairlineSlider("##sl_dist", "Render Distance", settings.renderDistance, 100.0f, 2000.0f, rdBuf, ry, 58.0f * s,
+                             "Long-distance camera far clipping plane in meters.")) {
+            settings.preset = GraphicsPreset::Custom;
+            settingsChanged = true;
+            m_SettingsDirty = true;
+        }
+        ry += 58.0f * s + gap;
+
         const int shVals[] = { 1024, 2048, 4096 };
         char shBuf[32];
         std::snprintf(shBuf, sizeof(shBuf), "%d px", settings.shadowResolution);
@@ -1022,6 +1037,81 @@ void UI::DrawSettingsMenu(GameState& state, GameState returnState, Settings& set
             m_SettingsDirty = true;
         }
         ry += 58.0f * s + gap;
+    } else if (m_ActiveTab == SettingsTab::Camera && cameraCfg) {
+        char buf[48];
+        if (DrawHairlineRow("##cam_shoulder", "Aiming Shoulder", cameraCfg->rightShoulder ? "Right (Q)" : "Left (Q)", ry, rh, false,
+                           "Switches the over-the-shoulder aiming camera side (hotkey Q).")) {
+            cameraCfg->rightShoulder = !cameraCfg->rightShoulder;
+        }
+        ry += rh + gap;
+
+        std::snprintf(buf, sizeof(buf), "%.2f m", cameraCfg->distance);
+        DrawHairlineSlider("##cam_dist", "Camera Distance", cameraCfg->distance, 1.8f, 9.0f, buf, ry, 58.0f * s,
+                           "Base follow distance behind the character.");
+        ry += 58.0f * s + gap;
+
+        std::snprintf(buf, sizeof(buf), "%.2f m", cameraCfg->height);
+        DrawHairlineSlider("##cam_height", "Camera Height", cameraCfg->height, 0.9f, 2.4f, buf, ry, 58.0f * s,
+                           "Vertical pivot height above the character's feet.");
+        ry += 58.0f * s + gap;
+
+        std::snprintf(buf, sizeof(buf), "%.2f m", cameraCfg->offsetX);
+        DrawHairlineSlider("##cam_offx", "Camera Offset X", cameraCfg->offsetX, -1.5f, 1.5f, buf, ry, 58.0f * s,
+                           "Horizontal hip-fire camera offset.");
+        ry += 58.0f * s + gap;
+
+        std::snprintf(buf, sizeof(buf), "%.2f m", cameraCfg->offsetY);
+        DrawHairlineSlider("##cam_offy", "Camera Offset Y", cameraCfg->offsetY, -0.8f, 1.2f, buf, ry, 58.0f * s,
+                           "Vertical hip-fire camera offset.");
+        ry += 58.0f * s + gap;
+
+        std::snprintf(buf, sizeof(buf), "%.2f m", cameraCfg->offsetZ);
+        DrawHairlineSlider("##cam_offz", "Camera Offset Z", cameraCfg->offsetZ, -1.5f, 2.5f, buf, ry, 58.0f * s,
+                           "Forward/back hip-fire camera offset.");
+        ry += 58.0f * s + gap;
+
+        std::snprintf(buf, sizeof(buf), "%.2f m", cameraCfg->aimOffsetX);
+        DrawHairlineSlider("##cam_aimx", "Aiming Offset X", cameraCfg->aimOffsetX, 0.1f, 1.5f, buf, ry, 58.0f * s,
+                           "Side offset when aiming over the shoulder (shifts character left/right).");
+        ry += 58.0f * s + gap;
+
+        std::snprintf(buf, sizeof(buf), "%.2f m", cameraCfg->aimOffsetY);
+        DrawHairlineSlider("##cam_aimy", "Aiming Offset Y", cameraCfg->aimOffsetY, -0.5f, 0.8f, buf, ry, 58.0f * s,
+                           "Vertical pivot adjustment while aiming.");
+        ry += 58.0f * s + gap;
+
+        std::snprintf(buf, sizeof(buf), "%.2f m", cameraCfg->aimOffsetZ);
+        DrawHairlineSlider("##cam_aimz", "Aiming Distance (Z)", cameraCfg->aimOffsetZ, 0.9f, 3.8f, buf, ry, 58.0f * s,
+                           "Over-the-shoulder distance while holding Right Mouse Button.");
+        ry += 58.0f * s + gap;
+
+        std::snprintf(buf, sizeof(buf), "%.0f deg", cameraCfg->normalFov);
+        DrawHairlineSlider("##cam_nfov", "Normal FOV", cameraCfg->normalFov, 45.0f, 90.0f, buf, ry, 58.0f * s,
+                           "Field of view during normal exploration.");
+        ry += 58.0f * s + gap;
+
+        std::snprintf(buf, sizeof(buf), "%.0f deg", cameraCfg->aimFov);
+        DrawHairlineSlider("##cam_afov", "Aiming FOV", cameraCfg->aimFov, 22.0f, 65.0f, buf, ry, 58.0f * s,
+                           "Zoomed field of view while aiming with RMB.");
+        ry += 58.0f * s + gap;
+
+        std::snprintf(buf, sizeof(buf), "%.1f", cameraCfg->transitionSpeed);
+        DrawHairlineSlider("##cam_tspeed", "Transition Speed", cameraCfg->transitionSpeed, 3.0f, 24.0f, buf, ry, 58.0f * s,
+                           "Smoothing speed for aim zoom and shoulder transitions.");
+        ry += 58.0f * s + gap;
+
+        std::snprintf(buf, sizeof(buf), "%.2fx", cameraCfg->recoilStrength);
+        DrawHairlineSlider("##cam_recoil", "Recoil Strength", cameraCfg->recoilStrength, 0.0f, 2.5f, buf, ry, 58.0f * s,
+                           "Multiplier for vertical and horizontal weapon recoil.");
+        ry += 58.0f * s + gap;
+
+        std::snprintf(buf, sizeof(buf), "%.2fx", cameraCfg->shakeIntensity);
+        DrawHairlineSlider("##cam_shake", "Camera Shake Intensity", cameraCfg->shakeIntensity, 0.0f, 2.5f, buf, ry, 58.0f * s,
+                           "Multiplier for firing camera shake.");
+        ry += 58.0f * s + gap;
+    } else if (m_ActiveTab == SettingsTab::Camera) {
+        DrawHairlineRow("##cam_na", "Camera Controls", "Unavailable", ry, rh, false, "Camera settings unavailable.");
+        ry += rh + gap;
     } else {
         const char* curTheme = kThemes[std::clamp(m_AccentIndex, 0, kThemeCount - 1)].name;
         if (DrawHairlineRow("##ui_theme", "Accent Theme", curTheme, ry, rh, false,
@@ -1104,13 +1194,17 @@ void UI::DrawSettingsMenu(GameState& state, GameState returnState, Settings& set
     }
     if (m_SettingsDirty) cursorR -= 106.0f * s;
 
-    const char* resetLbl = (m_ActiveTab == SettingsTab::Interface) ? "Reset UI" : "Reset High";
+    const char* resetLbl = (m_ActiveTab == SettingsTab::Interface) ? "Reset UI"
+                         : (m_ActiveTab == SettingsTab::Camera) ? "Reset Cam" : "Reset High";
     if (DrawFootBtn("##btn_reset", resetLbl, cursorR - 112.0f * s, 112.0f * s, false, false)) {
         if (m_ActiveTab == SettingsTab::Interface) {
             m_AccentIndex = 0; m_UseAutoScale = true; m_UserUiScale = 1.0f;
             m_CompactHud = false; m_ShowFpsGraph = true; m_ShowKeyHints = true; m_ReducedMotion = false;
             ApplyImGuiStyle();
             PersistNow("Interface reset");
+        } else if (m_ActiveTab == SettingsTab::Camera && cameraCfg) {
+            *cameraCfg = CameraSettings{};
+            ShowToast("Camera settings reset");
         } else {
             settings.ApplyPreset(GraphicsPreset::High);
             settingsChanged = true;
@@ -1119,7 +1213,8 @@ void UI::DrawSettingsMenu(GameState& state, GameState returnState, Settings& set
     }
 }
 
-void UI::DrawHUD(float fps, const char* animName, const char* camModeName, float s) {
+void UI::DrawHUD(float fps, const char* animName, const char* camModeName, float s,
+                 const ShooterHudState* shooter) {
     ImGuiViewport* vp = ImGui::GetMainViewport();
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     const ThemePalette& theme = kThemes[std::clamp(m_AccentIndex, 0, kThemeCount - 1)];
@@ -1127,6 +1222,32 @@ void UI::DrawHUD(float fps, const char* animName, const char* camModeName, float
     const float pad = 16.0f * s;
     const char* camLbl = (camModeName && *camModeName) ? camModeName : "3P";
     std::string animLbl = FormatAnimLabel(animName);
+
+    // Floating world health bars above alive test NPCs
+    if (shooter && !shooter->npcMarkers.empty()) {
+        for (const auto& m : shooter->npcMarkers) {
+            if (m.distance > 90.0f) continue;
+            glm::vec4 clip = shooter->viewProj * glm::vec4(m.worldPos, 1.0f);
+            if (clip.w <= 0.1f) continue;
+            glm::vec3 ndc = glm::vec3(clip) / clip.w;
+            if (ndc.x < -1.05f || ndc.x > 1.05f || ndc.y < -1.05f || ndc.y > 1.05f || ndc.z < -1.0f || ndc.z > 1.0f) continue;
+
+            float sx = vp->Pos.x + (ndc.x * 0.5f + 0.5f) * vp->Size.x;
+            float sy = vp->Pos.y + (1.0f - (ndc.y * 0.5f + 0.5f)) * vp->Size.y;
+            float bw = glm::clamp(74.0f * (16.0f / std::max(6.0f, m.distance)), 34.0f, 74.0f) * s;
+            float bh = 6.0f * s;
+            ImVec2 bMin(sx - bw * 0.5f, sy - bh * 0.5f);
+            ImVec2 bMax(sx + bw * 0.5f, sy + bh * 0.5f);
+            dl->AddRectFilled(ImVec2(bMin.x - 1.0f, bMin.y - 1.0f), ImVec2(bMax.x + 1.0f, bMax.y + 1.0f),
+                              IM_COL32(8, 10, 14, 190), 2.0f * s);
+            ImU32 hpCol = m.hitFlash ? IM_COL32(255, 255, 255, 255)
+                        : (m.hpRatio > 0.5f ? IM_COL32(74, 222, 128, 240)
+                        : (m.hpRatio > 0.25f ? IM_COL32(251, 191, 36, 240) : IM_COL32(248, 113, 113, 245)));
+            if (m.hpRatio > 0.0f) {
+                dl->AddRectFilled(bMin, ImVec2(bMin.x + bw * m.hpRatio, bMax.y), hpCol, 2.0f * s);
+            }
+        }
+    }
 
     {
         char fpsBuf[24];
@@ -1167,24 +1288,110 @@ void UI::DrawHUD(float fps, const char* animName, const char* camModeName, float
         DrawTextVCentered(dl, m_FontSemiBold, m_BaseBodyPx * 0.84f * s, pMin.x + 18.0f * s, midY, kColTextPrimary, txt.c_str());
     }
 
+    // Weapon HUD card (bottom-right)
+    if (shooter) {
+        const float w = 210.0f * s;
+        const float h = shooter->weaponEquipped ? 68.0f * s : 44.0f * s;
+        ImVec2 pMax(vp->Pos.x + vp->Size.x - pad, vp->Pos.y + vp->Size.y - pad);
+        ImVec2 pMin(pMax.x - w, pMax.y - h);
+        dl->AddRectFilled(pMin, pMax, WithAlpha(kColCardGlass, 0.78f), 5.0f * s);
+        dl->AddRect(pMin, pMax, WithAlpha(shooter->weaponEquipped ? theme.accentLine : kColHairline, 0.75f), 5.0f * s, 0, 1.0f);
+
+        if (shooter->weaponEquipped) {
+            char modeBuf[32];
+            std::snprintf(modeBuf, sizeof(modeBuf), "%s  ·  %s",
+                          shooter->weaponName, shooter->automatic ? "AUTO" : "SEMI");
+            DrawTextVCentered(dl, m_FontSemiBold, m_BaseBodyPx * 0.80f * s, pMin.x + 14.0f * s, pMin.y + 18.0f * s,
+                              kColTextSecondary, modeBuf);
+
+            char killBuf[24];
+            std::snprintf(killBuf, sizeof(killBuf), "K %d", shooter->kills);
+            DrawTextRight(dl, m_FontMono, m_BaseMonoPx * 0.82f * s, pMax.x - 14.0f * s, pMin.y + 18.0f * s,
+                          theme.accentLine, killBuf);
+
+            if (shooter->reloading) {
+                DrawTextVCentered(dl, m_FontSemiBold, m_BaseBodyPx * 0.90f * s, pMin.x + 14.0f * s, pMax.y - 24.0f * s,
+                                  kColWarn, "RELOADING...");
+                ImVec2 barMin(pMin.x + 14.0f * s, pMax.y - 10.0f * s);
+                ImVec2 barMax(pMax.x - 14.0f * s, pMax.y - 6.0f * s);
+                dl->AddRectFilled(barMin, barMax, kColTrack, 2.0f * s);
+                dl->AddRectFilled(barMin, ImVec2(barMin.x + (barMax.x - barMin.x) * glm::clamp(shooter->reloadProgress, 0.0f, 1.0f), barMax.y),
+                                  kColWarn, 2.0f * s);
+            } else {
+                char ammoBuf[32];
+                std::snprintf(ammoBuf, sizeof(ammoBuf), "%d / %d", shooter->ammo, shooter->magSize);
+                ImU32 ammoCol = shooter->ammo <= 6 ? kColDanger : kColTextPrimary;
+                DrawTextVCentered(dl, m_FontTitle, m_BaseTitlePx * 0.44f * s, pMin.x + 14.0f * s, pMax.y - 22.0f * s,
+                                  ammoCol, ammoBuf);
+                const char* shLbl = (shooter->cameraCfg && !shooter->cameraCfg->rightShoulder) ? "L-SH" : "R-SH";
+                DrawTextRight(dl, m_FontMono, m_BaseMonoPx * 0.78f * s, pMax.x - 14.0f * s, pMax.y - 22.0f * s,
+                              shooter->aiming ? kColGood : kColTextMuted, shooter->aiming ? "AIM" : shLbl);
+            }
+        } else {
+            DrawTextVCentered(dl, m_FontBody, m_BaseBodyPx * 0.84f * s, pMin.x + 14.0f * s, (pMin.y + pMax.y) * 0.5f,
+                              kColTextMuted, "Press [1] Equip AK-74");
+        }
+    }
+
     if (m_ShowKeyHints) {
         const float barH = 32.0f * s;
-        const float barW = 276.0f * s;
+        const bool gunOn = (shooter && shooter->weaponEquipped);
+        const float barW = (gunOn ? 630.0f : 362.0f) * s;
         ImVec2 bMin(vp->Pos.x + (vp->Size.x - barW) * 0.5f, vp->Pos.y + vp->Size.y - pad - barH);
         ImVec2 bMax(bMin.x + barW, bMin.y + barH);
 
         dl->AddRectFilled(bMin, bMax, WithAlpha(kColCardGlass, 0.62f), 4.0f * s);
         dl->AddRect(bMin, bMax, WithAlpha(kColHairline, 0.7f), 4.0f * s, 0, 1.0f);
 
-        float kx = bMin.x + 14.0f * s;
+        float kx = bMin.x + 12.0f * s;
         float ky = (bMin.y + bMax.y) * 0.5f;
-        DrawKeycap(dl, m_FontMono, m_BaseMonoPx * 0.90f * s, kx, ky, "V", "Cam", 0.9f, s);
-        DrawKeycap(dl, m_FontMono, m_BaseMonoPx * 0.90f * s, kx, ky, "F8", "Dev", 0.9f, s);
-        DrawKeycap(dl, m_FontMono, m_BaseMonoPx * 0.90f * s, kx, ky, "ESC", "Pause", 0.9f, s);
+        DrawKeycap(dl, m_FontMono, m_BaseMonoPx * 0.86f * s, kx, ky, "1", "AK-74", 0.9f, s);
+        if (gunOn) {
+            DrawKeycap(dl, m_FontMono, m_BaseMonoPx * 0.86f * s, kx, ky, "RMB", "Aim", 0.9f, s);
+            DrawKeycap(dl, m_FontMono, m_BaseMonoPx * 0.86f * s, kx, ky, "LMB", "Fire", 0.9f, s);
+            DrawKeycap(dl, m_FontMono, m_BaseMonoPx * 0.86f * s, kx, ky, "Q", "Side", 0.9f, s);
+            DrawKeycap(dl, m_FontMono, m_BaseMonoPx * 0.86f * s, kx, ky, "R", "Reload", 0.9f, s);
+            DrawKeycap(dl, m_FontMono, m_BaseMonoPx * 0.86f * s, kx, ky, "B", "Mode", 0.9f, s);
+        }
+        DrawKeycap(dl, m_FontMono, m_BaseMonoPx * 0.86f * s, kx, ky, "V", "Cam", 0.9f, s);
+        DrawKeycap(dl, m_FontMono, m_BaseMonoPx * 0.86f * s, kx, ky, "F8", "Dev", 0.9f, s);
+        DrawKeycap(dl, m_FontMono, m_BaseMonoPx * 0.86f * s, kx, ky, "ESC", "Pause", 0.9f, s);
     }
 
-    if (std::strcmp(camLbl, "1P") == 0) {
-        ImVec2 c(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f);
+    // Center Crosshair & Hit Marker
+    ImVec2 c(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f);
+    if (shooter && shooter->weaponEquipped) {
+        float moveSpread = glm::clamp(shooter->moveSpeed / 6.5f, 0.0f, 1.0f) * 8.0f;
+        float aimTight   = shooter->aimBlend;
+        float gap = glm::mix(11.0f + moveSpread, 5.0f, aimTight) * s;
+        float len = glm::mix(7.5f, 6.0f, aimTight) * s;
+        ImU32 chOutline = IM_COL32(0, 0, 0, 165);
+        ImU32 chCol     = shooter->aiming ? IM_COL32(255, 255, 255, 245) : IM_COL32(235, 240, 248, 220);
+
+        auto crossLine = [&](ImVec2 a, ImVec2 b) {
+            dl->AddLine(a, b, chOutline, 3.0f * s);
+            dl->AddLine(a, b, chCol, 1.5f * s);
+        };
+        crossLine(ImVec2(c.x - gap - len, c.y), ImVec2(c.x - gap, c.y));
+        crossLine(ImVec2(c.x + gap, c.y), ImVec2(c.x + gap + len, c.y));
+        crossLine(ImVec2(c.x, c.y - gap - len), ImVec2(c.x, c.y - gap));
+        crossLine(ImVec2(c.x, c.y + gap), ImVec2(c.x, c.y + gap + len));
+        dl->AddCircleFilled(c, 1.8f * s, chCol);
+
+        // Hit marker X on NPC hit / headshot / kill
+        if (shooter->hitMarkerTimer > 0.0f) {
+            float ha = glm::clamp(shooter->hitMarkerTimer / 0.16f, 0.0f, 1.0f);
+            ImU32 hmCol = shooter->hitMarkerHeadshot
+                ? WithAlpha(IM_COL32(255, 65, 65, 255), ha)
+                : WithAlpha(IM_COL32(255, 255, 255, 255), ha);
+            float i0 = 4.0f * s;
+            float i1 = 12.0f * s;
+            dl->AddLine(ImVec2(c.x - i1, c.y - i1), ImVec2(c.x - i0, c.y - i0), hmCol, 2.2f * s);
+            dl->AddLine(ImVec2(c.x + i1, c.y - i1), ImVec2(c.x + i0, c.y - i0), hmCol, 2.2f * s);
+            dl->AddLine(ImVec2(c.x - i1, c.y + i1), ImVec2(c.x - i0, c.y + i0), hmCol, 2.2f * s);
+            dl->AddLine(ImVec2(c.x + i1, c.y + i1), ImVec2(c.x + i0, c.y + i0), hmCol, 2.2f * s);
+        }
+    } else if (std::strcmp(camLbl, "1P") == 0) {
         dl->AddCircleFilled(c, 3.0f * s, WithAlpha(kColBackdrop, 0.45f));
         dl->AddCircleFilled(c, 1.8f * s, WithAlpha(kColTextPrimary, 0.85f));
     }

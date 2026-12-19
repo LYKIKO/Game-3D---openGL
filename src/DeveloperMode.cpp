@@ -931,6 +931,7 @@ int DeveloperMode::SpawnObject(int assetIdx, const glm::vec3& worldPos) {
         obj.position.x = std::round(obj.position.x * 2.0f) * 0.5f;
         obj.position.z = std::round(obj.position.z * 2.0f) * 0.5f;
     }
+    obj.position.y = GroundY(obj.position.x, obj.position.z);
 
     objects.push_back(std::move(obj));
     selectedIndex = static_cast<int>(objects.size()) - 1;
@@ -961,8 +962,9 @@ void DeveloperMode::DropSelectedToGround() {
     if (selectedIndex < 0 || selectedIndex >= static_cast<int>(objects.size())) return;
     glm::vec3 mn, mx;
     GetObjectWorldAABB(objects[selectedIndex], mn, mx);
-    objects[selectedIndex].position.y -= mn.y;
-    SetStatus("Dropped to ground (y = 0)");
+    const glm::vec3 pos = objects[selectedIndex].position;
+    objects[selectedIndex].position.y -= (mn.y - GroundY(pos.x, pos.z));
+    SetStatus("Dropped to terrain");
 }
 
 void DeveloperMode::FocusSelected() {
@@ -988,7 +990,7 @@ void DeveloperMode::Update(GLFWwindow* win, float dt, int winW, int winH,
     float my = static_cast<float>(myD);
     bool inViewport = IsPointInViewport(mx, my, winW, winH);
     DevRay ray = BuildRay(mx, my, winW, winH);
-    m_HasHoverHit = inViewport && IntersectRayPlaneY(ray, 0.0f, m_HoverHitPos);
+    m_HasHoverHit = inViewport && IntersectTerrain(ray, m_HoverHitPos);
 
     // 1. Free-fly Editor Camera while holding Right Mouse Button
     bool rmbDown = (glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS);
@@ -1026,8 +1028,8 @@ void DeveloperMode::Update(GLFWwindow* win, float dt, int winW, int winH,
 
     // 2. Editor Hotkeys (only when not typing in Properties and not flying)
     if (!io.WantTextInput && !m_RmbLooking) {
-        const int keys[5] = { GLFW_KEY_Q, GLFW_KEY_1, GLFW_KEY_2, GLFW_KEY_3, GLFW_KEY_F };
-        for (int i = 0; i < 5; ++i) {
+        const int keys[6] = { GLFW_KEY_Q, GLFW_KEY_1, GLFW_KEY_2, GLFW_KEY_3, GLFW_KEY_F, GLFW_KEY_4 };
+        for (int i = 0; i < 6; ++i) {
             bool down = (glfwGetKey(win, keys[i]) == GLFW_PRESS);
             if (down && !m_HotkeysPrev[i]) {
                 if (i == 0) tool = DevTool::Select;
@@ -1035,6 +1037,7 @@ void DeveloperMode::Update(GLFWwindow* win, float dt, int winW, int winH,
                 else if (i == 2) tool = DevTool::Rotate;
                 else if (i == 3) tool = DevTool::Scale;
                 else if (i == 4) FocusSelected();
+                else if (i == 5) tool = DevTool::Terrain;
             }
             m_HotkeysPrev[i] = down;
         }
@@ -1045,10 +1048,11 @@ void DeveloperMode::Update(GLFWwindow* win, float dt, int winW, int winH,
 
     // 3. Toolbox Drag-and-Drop Ghost Preview + Spawn on Drop
     if (m_DraggingAssetIdx >= 0) {
-        if (inViewport && IntersectRayPlaneY(ray, 0.0f, m_GhostPos)) {
+        if (inViewport && IntersectTerrain(ray, m_GhostPos)) {
             if (snapEnabled) {
                 m_GhostPos.x = std::round(m_GhostPos.x * 2.0f) * 0.5f;
                 m_GhostPos.z = std::round(m_GhostPos.z * 2.0f) * 0.5f;
+                m_GhostPos.y = GroundY(m_GhostPos.x, m_GhostPos.z);
             }
             m_HasGhostPos = true;
         } else {
@@ -1064,6 +1068,14 @@ void DeveloperMode::Update(GLFWwindow* win, float dt, int winW, int winH,
         }
         return;
     }
+
+    // 3b. Terrain tool (Fill Grass / Mountain / sculpt brushes)
+    if (tool == DevTool::Terrain && world) {
+        HandleTerrainTool(win, ray, inViewport, dt);
+        settings.fogDensity = glm::clamp(env.fogColorDens.w, 0.0f, 0.05f);
+        return;
+    }
+    m_HasBrushPos = false;
 
     // 4. Gizmo Dragging & Object Selection
     bool lmbDown = (glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS);
@@ -1184,6 +1196,8 @@ void DeveloperMode::DrawUI(int winW, int winH, float fps, const Character& remy,
             if (ActiveButton("Rotate [2]", tool == DevTool::Rotate, ImVec2(92, 32))) tool = DevTool::Rotate;
             ImGui::SameLine();
             if (ActiveButton("Scale [3]", tool == DevTool::Scale, ImVec2(88, 32))) tool = DevTool::Scale;
+            ImGui::SameLine();
+            if (ActiveButton("Terrain [4]", tool == DevTool::Terrain, ImVec2(96, 32))) tool = DevTool::Terrain;
 
             ImGui::SameLine(0.0f, 18.0f);
             if (ActiveButton(snapEnabled ? "Snap: ON" : "Snap: OFF", snapEnabled, ImVec2(86, 32))) snapEnabled = !snapEnabled;
@@ -1229,6 +1243,38 @@ void DeveloperMode::DrawUI(int winW, int winH, float fps, const Character& remy,
             }
             ImGui::SameLine();
             if (ImGui::Button("Reload Models", ImVec2(98, 32))) ReloadAssets("model/obj");
+
+            ImGui::EndTabItem();
+        }
+
+        if (ImGui::BeginTabItem("Terrain")) {
+            if (m_ActiveRibbonTab != 2) {
+                m_ActiveRibbonTab = 2;
+                tool = DevTool::Terrain;      // opening the tab activates the terrain tool
+            }
+            struct BrushBtn { const char* label; TerrainBrush brush; };
+            const BrushBtn btns[] = {
+                { "Fill Grass", TerrainBrush::FillGrass }, { "Erase Grass", TerrainBrush::EraseGrass },
+                { "Mountain", TerrainBrush::Mountain },    { "Raise", TerrainBrush::Raise },
+                { "Lower", TerrainBrush::Lower },          { "Smooth", TerrainBrush::Smooth },
+                { "Flatten", TerrainBrush::Flatten }
+            };
+            for (size_t b = 0; b < sizeof(btns) / sizeof(btns[0]); ++b) {
+                if (b > 0) ImGui::SameLine();
+                bool on = (tool == DevTool::Terrain && terrainBrush == btns[b].brush);
+                if (ActiveButton(btns[b].label, on, ImVec2(94, 32))) {
+                    terrainBrush = btns[b].brush;
+                    tool = DevTool::Terrain;
+                }
+            }
+            ImGui::SameLine(0.0f, 18.0f);
+            if (ActiveButton(brushSquare ? "Shape: Block" : "Shape: Circle", false, ImVec2(112, 32))) brushSquare = !brushSquare;
+            ImGui::SameLine();
+            if (ImGui::Button("Save Terrain", ImVec2(100, 32)) && world) {
+                world->Save("terrain.dat");
+                SetStatus("Terrain saved");
+            }
+            ImGui::TextDisabled("Hold Left Mouse on the map to paint  |  Mountain = click to stamp  |  Settings in the right panel");
 
             ImGui::EndTabItem();
         }
@@ -1356,7 +1402,9 @@ void DeveloperMode::DrawUI(int winW, int winH, float fps, const Character& remy,
     ImGui::Begin("Properties", nullptr,
                  ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse);
 
-    if (selectedIndex >= 0 && selectedIndex < static_cast<int>(objects.size())) {
+    if (tool == DevTool::Terrain && world) {
+        DrawTerrainPanel();
+    } else if (selectedIndex >= 0 && selectedIndex < static_cast<int>(objects.size())) {
         DevObject& obj = objects[selectedIndex];
         char nameBuf[128] = {};
         std::snprintf(nameBuf, sizeof(nameBuf), "%s", obj.name.c_str());
@@ -1611,8 +1659,10 @@ void DeveloperMode::BuildDebugLines(std::vector<DevDebugVertex>& depthLines,
                 bool major = (std::abs(std::fmod(v, 10.0f)) < 0.01f);
                 glm::vec4 col = major ? glm::vec4(0.35f, 0.45f, 0.62f, 0.70f)
                                       : glm::vec4(0.22f, 0.27f, 0.36f, 0.45f);
-                PushLine(depthLines, { v, 0.02f, -half }, { v, 0.02f, half }, col);
-                PushLine(depthLines, { -half, 0.02f, v }, { half, 0.02f, v }, col);
+                for (float s = -half; s < half - 0.01f; s += step) {
+                    PushLine(depthLines, { v, GroundY(v, s) + 0.04f, s }, { v, GroundY(v, s + step) + 0.04f, s + step }, col);
+                    PushLine(depthLines, { s, GroundY(s, v) + 0.04f, v }, { s + step, GroundY(s + step, v) + 0.04f, v }, col);
+                }
             }
             // World origin RGB axes
             PushLine(depthLines, { 0, 0.05f, 0 }, { 4.0f, 0.05f, 0 }, { 1, 0.2f, 0.2f, 1 });
@@ -1675,6 +1725,44 @@ void DeveloperMode::BuildDebugLines(std::vector<DevDebugVertex>& depthLines,
         PushLine(overlayLines, m_GhostPos + glm::vec3(0, 0.06f, -1.2f), m_GhostPos + glm::vec3(0, 0.06f, 1.2f), {0.35f, 0.85f, 1.0f, 1.0f});
     }
 
+    // 2b. Terrain brush ring following the ground
+    if (tool == DevTool::Terrain && world && m_HasBrushPos) {
+        glm::vec4 ringCol(0.30f, 0.90f, 0.35f, 1.0f);
+        switch (terrainBrush) {
+        case TerrainBrush::EraseGrass: ringCol = glm::vec4(0.95f, 0.35f, 0.30f, 1.0f); break;
+        case TerrainBrush::Mountain:   ringCol = glm::vec4(0.95f, 0.65f, 0.25f, 1.0f); break;
+        case TerrainBrush::Raise:      ringCol = glm::vec4(0.35f, 0.75f, 1.00f, 1.0f); break;
+        case TerrainBrush::Lower:      ringCol = glm::vec4(0.70f, 0.45f, 1.00f, 1.0f); break;
+        case TerrainBrush::Smooth:     ringCol = glm::vec4(0.90f, 0.90f, 0.90f, 1.0f); break;
+        case TerrainBrush::Flatten:    ringCol = glm::vec4(1.00f, 0.90f, 0.30f, 1.0f); break;
+        default: break;
+        }
+        auto ringPoint = [&](float ang, float r, bool block) {
+            float cs = std::cos(ang), sn = std::sin(ang);
+            float px = cs * r, pz = sn * r;
+            if (block) {
+                float m = std::max(std::abs(cs), std::abs(sn));
+                px = cs / m * r;
+                pz = sn / m * r;
+            }
+            float x = m_BrushPos.x + px, z = m_BrushPos.z + pz;
+            return glm::vec3(x, GroundY(x, z) + 0.15f, z);
+        };
+        const bool block = brushSquare && terrainBrush != TerrainBrush::Mountain;
+        const int segs = 96;
+        const float inner = brushRadius * (1.0f - glm::clamp(brushSoftness, 0.0f, 0.99f));
+        for (int i = 0; i < segs; ++i) {
+            float a0 = (static_cast<float>(i) / segs) * 2.0f * kPi;
+            float a1 = (static_cast<float>(i + 1) / segs) * 2.0f * kPi;
+            PushLine(overlayLines, ringPoint(a0, brushRadius, block), ringPoint(a1, brushRadius, block), ringCol);
+            if (inner > 0.5f && terrainBrush != TerrainBrush::Mountain) {
+                glm::vec4 dim = ringCol; dim.a = 0.45f;
+                PushLine(overlayLines, ringPoint(a0, inner, block), ringPoint(a1, inner, block), dim);
+            }
+        }
+        PushLine(overlayLines, m_BrushPos + glm::vec3(0, 0.1f, 0), m_BrushPos + glm::vec3(0, 2.5f, 0), ringCol);
+    }
+
     // 3. Transform Gizmo overlay for selected object
     if (selectedIndex >= 0 && selectedIndex < static_cast<int>(objects.size())) {
         const DevObject& obj = objects[selectedIndex];
@@ -1684,7 +1772,7 @@ void DeveloperMode::BuildDebugLines(std::vector<DevDebugVertex>& depthLines,
             PushBox(depthLines, mn, mx, { 0.25f, 0.60f, 1.0f, 0.75f });
         }
 
-        if (tool != DevTool::Select) {
+        if (tool != DevTool::Select && tool != DevTool::Terrain) {
             float gScale = GetGizmoScale(obj.position);
             glm::vec3 p = obj.position;
             const glm::vec3 dirs[3] = { {1,0,0}, {0,1,0}, {0,0,1} };
@@ -1811,7 +1899,45 @@ void DeveloperMode::ResolveCharacterCollision(glm::vec3& base, glm::vec3& veloci
     }
 }
 
+bool DeveloperMode::RaycastColliders(const glm::vec3& origin, const glm::vec3& dir, float maxDist,
+                                     float& outT, glm::vec3& outHit, glm::vec3& outNormal) const {
+    if (m_ObjRanges.empty()) return false;
+    glm::vec3 normDir = glm::length(dir) > 1e-6f ? glm::normalize(dir) : glm::vec3(0.0f, 0.0f, -1.0f);
+    float bestT = maxDist;
+    glm::vec3 bestN(0.0f, 1.0f, 0.0f);
+    bool hit = false;
+
+    for (const auto& rg : m_ObjRanges) {
+        Collision::WorldBox broad;
+        broad.center = 0.5f * (rg.mn + rg.mx);
+        broad.half = 0.5f * (rg.mx - rg.mn);
+        broad.aabbMin = rg.mn;
+        broad.aabbMax = rg.mx;
+        float bt = 0.0f;
+        glm::vec3 bn(0.0f);
+        if (!Collision::RayVsBox(origin, normDir, bestT, broad, bt, bn)) continue;
+
+        for (int b = rg.first; b < rg.first + rg.count; ++b) {
+            float t = 0.0f;
+            glm::vec3 n(0.0f);
+            if (Collision::RayVsBox(origin, normDir, bestT, m_WorldBoxes[b], t, n) && t < bestT) {
+                bestT = t;
+                bestN = n;
+                hit = true;
+            }
+        }
+    }
+
+    if (hit) {
+        outT = bestT;
+        outHit = origin + normDir * bestT;
+        outNormal = bestN;
+    }
+    return hit;
+}
+
 bool DeveloperMode::SaveScene(const std::string& path) {
+    if (world) world->Save("terrain.dat");
     std::ofstream out(path);
     if (!out.is_open()) {
         std::cerr << "[DEVMODE] Cannot save scene to " << path << "\n";
@@ -1839,6 +1965,7 @@ bool DeveloperMode::SaveScene(const std::string& path) {
 }
 
 bool DeveloperMode::LoadScene(const std::string& path) {
+    if (world) world->Load("terrain.dat");
     std::ifstream in(path);
     if (!in.is_open()) return false;
 
@@ -1887,4 +2014,113 @@ bool DeveloperMode::LoadScene(const std::string& path) {
     m_CollidersDirty = true;
     SetStatus("Loaded " + std::to_string(objects.size()) + " object(s) from " + path);
     return true;
-}
+}
+
+// ------------------------------------------------------------------------------------------------
+// Terrain tool (Fill Grass / Mountain / sculpt)
+// ------------------------------------------------------------------------------------------------
+bool DeveloperMode::IntersectTerrain(const DevRay& ray, glm::vec3& outHit) const {
+    if (world) return world->Raycast(ray.origin, ray.dir, 450.0f, outHit);
+    return IntersectRayPlaneY(ray, 0.0f, outHit);
+}
+
+float DeveloperMode::GroundY(float x, float z) const {
+    return world ? world->HeightAt(x, z) : 0.0f;
+}
+
+void DeveloperMode::HandleTerrainTool(GLFWwindow* win, const DevRay& ray, bool inViewport, float dt) {
+    ImGuiIO& io = ImGui::GetIO();
+    const bool lmbDown = (glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS);
+    const bool lmbEdge = lmbDown && !m_TerrainPrevLmb;
+    m_TerrainPrevLmb = lmbDown;
+
+    const bool mouseOK = inViewport && !m_RmbLooking && !io.WantCaptureMouse;
+    glm::vec3 hit(0.0f);
+    const bool hasHit = mouseOK && world->Raycast(ray.origin, ray.dir, 450.0f, hit);
+    m_HasBrushPos = hasHit;
+    if (hasHit) m_BrushPos = hit;
+
+    if (!lmbDown) m_TerrainStroking = false;
+    if (lmbEdge && hasHit) {
+        m_TerrainStroking = true;
+        m_FlattenHeight = hit.y;     // Flatten target = height where the stroke started
+        if (terrainBrush == TerrainBrush::Mountain) {
+            world->StampMountain(hit.x, hit.z, brushRadius, mountainHeight, mountainRoughness, mountainSeed++);
+            SetStatus("Mountain placed");
+        }
+    }
+
+    if (m_TerrainStroking && hasHit && lmbDown && terrainBrush != TerrainBrush::Mountain) {
+        world->ApplyBrush(terrainBrush, hit.x, hit.z, brushRadius, brushStrength, brushSoftness,
+                          brushSquare, dt, m_FlattenHeight);
+    }
+    world->Commit();
+}
+
+void DeveloperMode::DrawTerrainPanel() {
+    const ImVec4 blue(0.35f, 0.65f, 1.0f, 1.0f);
+    ImGui::TextColored(blue, "Terrain Tool");
+    static const char* names[] = { "Fill Grass", "Erase Grass", "Mountain", "Raise", "Lower", "Smooth", "Flatten" };
+    ImGui::Text("Mode: %s", names[static_cast<int>(terrainBrush)]);
+    ImGui::TextDisabled("Hold Left Mouse on the map to paint");
+
+    ImGui::Separator();
+    ImGui::TextColored(blue, "Brush");
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::SliderFloat("##BrushSize", &brushRadius, 1.0f, 150.0f, "Size  %.1f m");
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::SliderFloat("##BrushStr", &brushStrength, 0.1f, 3.0f, "Strength  %.2f");
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::SliderFloat("##BrushSoft", &brushSoftness, 0.0f, 1.0f, "Softness  %.2f");
+    ImGui::Checkbox("Block (square) brush", &brushSquare);
+
+    if (terrainBrush == TerrainBrush::Mountain) {
+        ImGui::Separator();
+        ImGui::TextColored(blue, "Mountain");
+        ImGui::TextDisabled("Click on the map to stamp one (radius = Size)");
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::SliderFloat("##MtnH", &mountainHeight, 2.0f, 80.0f, "Height  %.1f m");
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::SliderFloat("##MtnR", &mountainRoughness, 0.0f, 1.0f, "Roughness  %.2f");
+        if (ImGui::Button("New random shape", ImVec2(-1.0f, 24.0f))) {
+            mountainSeed = static_cast<unsigned>(std::rand());
+        }
+    }
+
+    ImGui::Separator();
+    ImGui::TextColored(blue, "Grass Brush Config");
+    ImGui::TextDisabled("Used by both Fill Grass brush and Fill ALL with Grass");
+    ImGui::Checkbox("Show grass", &world->grass.enabled);
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::SliderFloat("##Wind", &world->grass.windStrength, 0.0f, 3.0f, "Wind  %.2f");
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::SliderFloat("##BladeH", &world->grass.bladeHeight, 0.1f, 3.0f, "Blade height  %.2f");
+    if (ImGui::Button("Reset Config (Wind 1.0 / Height 2.0)", ImVec2(-1.0f, 22.0f))) {
+        world->grass.windStrength = 1.0f;
+        world->grass.bladeHeight  = 2.0f;
+    }
+
+    ImGui::Separator();
+    ImGui::TextColored(blue, "Fill whole map");
+    if (ImGui::Button("Fill ALL with Grass (use config above)", ImVec2(-1.0f, 26.0f))) {
+        world->FillGrassAll(true);
+        world->Commit();
+        SetStatus("Whole map filled with current grass config");
+    }
+    if (ImGui::Button("Remove ALL Grass", ImVec2(-1.0f, 26.0f))) {
+        world->FillGrassAll(false);
+        world->Commit();
+        SetStatus("All grass removed");
+    }
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.14f, 0.16f, 1.0f));
+    if (ImGui::Button("Flatten whole map (remove mountains)", ImVec2(-1.0f, 26.0f))) {
+        world->ResetFlat();
+        world->Commit();
+        SetStatus("Terrain reset to flat");
+    }
+    ImGui::PopStyleColor();
+
+    ImGui::Separator();
+    ImGui::TextWrapped("Keys: 4 = Terrain tool, Hold Right Click + WASD/QE to fly, Scroll to zoom.\n"
+                       "Terrain auto-saves to terrain.dat (also on Save Map / Save Terrain).");
+}

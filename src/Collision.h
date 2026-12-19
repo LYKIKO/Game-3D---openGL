@@ -92,6 +92,65 @@ inline bool SphereVsBox(const glm::vec3& c, float r, const WorldBox& b,
     return true;
 }
 
+// Ray vs oriented box (dir must be normalized). Returns true if hit in [0, maxDist].
+inline bool RayVsBox(const glm::vec3& origin, const glm::vec3& dir, float maxDist,
+                     const WorldBox& b, float& outT, glm::vec3& outNormal) {
+    const glm::vec3 p = b.center - origin;
+    float tMin = -1e30f;
+    float tMax = maxDist;
+    glm::vec3 hitNormal(0.0f);
+
+    for (int i = 0; i < 3; ++i) {
+        const float e = glm::dot(b.axis[i], p);
+        const float f = glm::dot(b.axis[i], dir);
+        if (std::abs(f) > 1e-6f) {
+            float t1 = (e - b.half[i]) / f;
+            float t2 = (e + b.half[i]) / f;
+            glm::vec3 n1 = -b.axis[i];
+            if (t1 > t2) {
+                std::swap(t1, t2);
+                n1 = b.axis[i];
+            }
+            if (t1 > tMin) {
+                tMin = t1;
+                hitNormal = n1;
+            }
+            if (t2 < tMax) tMax = t2;
+            if (tMin > tMax || tMax < 0.0f) return false;
+        } else {
+            if (-e - b.half[i] > 0.0f || -e + b.half[i] < 0.0f) return false;
+        }
+    }
+
+    if (tMin >= 0.0f && tMin <= maxDist) {
+        outT = tMin;
+        outNormal = hitNormal;
+        return true;
+    }
+    if (tMax >= 0.0f && tMax <= maxDist) {
+        outT = tMax;
+        outNormal = -dir;
+        return true;
+    }
+    return false;
+}
+
+// Ray vs sphere (dir must be normalized). Returns true if hit in [0, maxDist].
+inline bool RayVsSphere(const glm::vec3& origin, const glm::vec3& dir, float maxDist,
+                        const glm::vec3& center, float radius, float& outT) {
+    const glm::vec3 oc = origin - center;
+    const float b = glm::dot(oc, dir);
+    const float c = glm::dot(oc, oc) - radius * radius;
+    const float disc = b * b - c;
+    if (disc < 0.0f) return false;
+    const float sq = std::sqrt(disc);
+    float t = -b - sq;
+    if (t < 0.0f) t = -b + sq;
+    if (t < 0.0f || t > maxDist) return false;
+    outT = t;
+    return true;
+}
+
 // Builds boxes that hug the triangle soup (positions in raw model space, 3 per triangle).
 //
 // The footprint is rasterised into an XZ grid (48 cells along the longest side). Each cell keeps the

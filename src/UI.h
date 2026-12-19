@@ -3,7 +3,30 @@
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>
 #include <string>
+#include <vector>
+#include <glm/glm.hpp>
 #include "Settings.h"
+#include "Camera.h"
+#include "NPC.h"
+
+struct ShooterHudState {
+    bool weaponEquipped = false;
+    bool aiming = false;
+    float aimBlend = 0.0f;
+    bool reloading = false;
+    float reloadProgress = 0.0f;
+    bool automatic = true;
+    int ammo = 30;
+    int magSize = 30;
+    int kills = 0;
+    float hitMarkerTimer = 0.0f;
+    bool hitMarkerHeadshot = false;
+    float moveSpeed = 0.0f;
+    const char* weaponName = "AK-74";
+    glm::mat4 viewProj = glm::mat4(1.0f);
+    std::vector<NpcHudMarker> npcMarkers;
+    CameraSettings* cameraCfg = nullptr;
+};
 
 struct ImFont;
 enum class GameState; // Forward declared from Game.h
@@ -14,7 +37,8 @@ public:
     void BeginFrame();
     void Draw(GameState& state, GameState returnState, Settings& settings,
               bool& quitRequested, bool& settingsChanged,
-              float fps, const char* animName, const char* camModeName);
+              float fps, const char* animName, const char* camModeName,
+              const ShooterHudState* shooter = nullptr);
     void EndFrame();
     void Shutdown();
 
@@ -25,12 +49,14 @@ private:
     enum class SettingsTab {
         Graphics = 0,
         Performance = 1,
-        Interface = 2
+        Camera = 2,
+        Interface = 3
     };
 
     struct GraphicsSnapshot {
         int presetIndex      = 2;
         float renderScale    = 1.0f;
+        float renderDistance = 500.0f;
         int shadowResolution = 2048;
         bool enableBloom     = true;
         bool enableVSync     = true;
@@ -106,7 +132,9 @@ private:
                         float fps, const char* animName, const char* camModeName,
                         float s, float dt);
     void DrawSettingsMenu(GameState& state, GameState returnState, Settings& settings,
-                          bool& settingsChanged, float fps, float s, float dt);
-    void DrawHUD(float fps, const char* animName, const char* camModeName, float s);
+                          bool& settingsChanged, float fps, float s, float dt,
+                          CameraSettings* cameraCfg);
+    void DrawHUD(float fps, const char* animName, const char* camModeName, float s,
+                 const ShooterHudState* shooter);
     void DrawToast(float s);
 };

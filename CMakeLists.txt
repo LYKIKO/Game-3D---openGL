@@ -69,6 +69,10 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     ${FREETYPE_LIBRARIES}
 )
 
+if(WIN32)
+    target_link_libraries(${PROJECT_NAME} PRIVATE winmm)
+endif()
+
 if(ENABLE_NVIDIA_DLSS AND DEFINED ENV{NGX_SDK_ROOT})
     target_compile_definitions(${PROJECT_NAME} PRIVATE HAS_NVIDIA_DLSS=1)
     target_include_directories(${PROJECT_NAME} PRIVATE "$ENV{NGX_SDK_ROOT}/include")
