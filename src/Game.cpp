@@ -164,8 +164,12 @@ void Game::FireWeapon() {
     glm::vec3 camOrigin = m_Camera.GetAimRayOrigin();
     glm::vec3 camDir = m_Camera.GetAimRayDir();
 
+    const bool isCrouching = (m_Remy.currentState == AnimState::Crouch);
+    const float crouchSpreadMul = isCrouching ? 0.60f : 1.0f; // 40% less spread when crouched
+    const float crouchRecoilMul = isCrouching ? 0.60f : 1.0f; // 40% less recoil & shake when crouched
+
     // Small hipfire or tight aim spread synced with center crosshair
-    float spreadDeg = m_Camera.IsAiming() ? m_Weapon.spec.spreadAimDeg : m_Weapon.spec.spreadHipDeg;
+    float spreadDeg = (m_Camera.IsAiming() ? m_Weapon.spec.spreadAimDeg : m_Weapon.spec.spreadHipDeg) * crouchSpreadMul;
     glm::vec3 right = glm::normalize(glm::cross(camDir, glm::vec3(0.0f, 1.0f, 0.0f)));
     if (!std::isfinite(right.x)) right = glm::vec3(1.0f, 0.0f, 0.0f);
     glm::vec3 up = glm::normalize(glm::cross(right, camDir));
@@ -190,10 +194,10 @@ void Game::FireWeapon() {
     glm::vec3 muzzlePos = m_Weapon.GetMuzzleWorldPos(m_WeaponWorldMat);
     m_Weapon.OnFired(muzzlePos, hitPos, hitNormal, npcIdx >= 0, isHeadshot, killed);
 
-    // Apply vertical + horizontal recoil & subtle camera shake
+    // Apply vertical + horizontal recoil & subtle camera shake (reduced when aiming and/or crouching)
     float pitchKick = m_Weapon.spec.recoilPitchDeg * (0.85f + 0.30f * std::abs(RandSigned()));
     float yawKick   = m_Weapon.spec.recoilYawDeg * RandSigned();
-    float aimRecMul = m_Camera.IsAiming() ? 0.80f : 1.0f;
+    float aimRecMul = (m_Camera.IsAiming() ? 0.80f : 1.0f) * crouchRecoilMul;
     m_Camera.AddRecoil(pitchKick * aimRecMul, yawKick * aimRecMul, m_Weapon.spec.shakeAmount * aimRecMul);
 
     m_FireAnimTimer = 0.24f;
@@ -205,7 +209,6 @@ void Game::FireWeapon() {
 #ifdef _WIN32
 static void SetMciVolume(const char* alias, float normVol, int& lastMciVol) {
     float clamped = glm::clamp(normVol, 0.0f, 1.0f);
-    // Perceptual curve so fade-outs settle smoothly instead of dropping off abruptly at the end.
     int mciVol = static_cast<int>(std::lround(std::pow(clamped, 1.5f) * 1000.0f));
     mciVol = glm::clamp(mciVol, 0, 1000);
     if (mciVol == lastMciVol) return;
@@ -250,7 +253,6 @@ void Game::UpdateMovementSound(float dt, bool shouldPlay, bool isRunning, bool f
             const int otherIdx = 1 - m_ActiveMoveChannel;
             MoveChannel& other = m_MoveChannels[otherIdx];
 
-            // Reuse the other channel seamlessly if it is already loaded with this clip (e.g. mid-crossfade).
             if (other.loadedClip == desiredClip) {
                 m_ActiveMoveChannel = otherIdx;
             } else if (std::filesystem::exists(desiredClip)) {
@@ -282,7 +284,6 @@ void Game::UpdateMovementSound(float dt, bool shouldPlay, bool isRunning, bool f
             }
         }
 
-        // Set the fade-out speed to match the intensity of the current movement when it stops.
         m_MoveFadeOutRate = isRunning ? (1.0f / 0.30f) : (1.0f / 0.22f);
     }
 
@@ -367,6 +368,16 @@ void Game::ProcessInput(float dt) {
     }
     m_F8WasPressed = f8Down;
 
+    // F9 toggles Fly / No-Clip mode
+    bool f9Down = (glfwGetKey(m_Window, GLFW_KEY_F9) == GLFW_PRESS);
+    if (f9Down && !m_F9WasPressed && m_State == GameState::Playing && !m_DevMode.active) {
+        m_Noclip = !m_Noclip;
+        m_Remy.velocity = glm::vec3(0.0f);
+        m_Remy.isGrounded = false;
+        std::cout << "[GAME] Noclip Fly: " << (m_Noclip ? "ON" : "OFF") << "\n";
+    }
+    m_F9WasPressed = f9Down;
+
     bool esc = (glfwGetKey(m_Window, GLFW_KEY_ESCAPE) == GLFW_PRESS);
     if (esc && !m_EscWasPressed) {
         if (m_DevMode.active) {
@@ -424,6 +435,60 @@ void Game::ProcessInput(float dt) {
         return;
     }
 
+    // 3D Fly / No-Clip controls (WASD = camera direction, Space = Up, Ctrl/C = Down, Shift = Boost)
+    if (m_Noclip) {
+        StopMovementSound();
+        m_Camera.SetAiming(false);
+
+        double mx = 0.0, my = 0.0;
+        glfwGetCursorPos(m_Window, &mx, &my);
+        if (m_FirstMouse || m_SkipMouseFrames > 0) {
+            m_LastMouseX = mx;
+            m_LastMouseY = my;
+            m_FirstMouse = false;
+            if (m_SkipMouseFrames > 0) --m_SkipMouseFrames;
+        } else {
+            float dx = static_cast<float>(mx - m_LastMouseX);
+            float dy = static_cast<float>(my - m_LastMouseY);
+            m_LastMouseX = mx;
+            m_LastMouseY = my;
+            m_Camera.ProcessMouse(dx, dy);
+        }
+
+        glm::vec3 lookDir = m_Camera.GetAimRayDir();
+        glm::vec3 right = m_Camera.GetRightXZ();
+        glm::vec3 flyDir(0.0f);
+
+        if (glfwGetKey(m_Window, GLFW_KEY_W) == GLFW_PRESS) flyDir += lookDir;
+        if (glfwGetKey(m_Window, GLFW_KEY_S) == GLFW_PRESS) flyDir -= lookDir;
+        if (glfwGetKey(m_Window, GLFW_KEY_A) == GLFW_PRESS) flyDir -= right;
+        if (glfwGetKey(m_Window, GLFW_KEY_D) == GLFW_PRESS) flyDir += right;
+        if (glfwGetKey(m_Window, GLFW_KEY_SPACE) == GLFW_PRESS) flyDir.y += 1.0f;
+        if (glfwGetKey(m_Window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
+            glfwGetKey(m_Window, GLFW_KEY_C) == GLFW_PRESS) flyDir.y -= 1.0f;
+
+        bool fastFly = (glfwGetKey(m_Window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS);
+        float flySpeed = fastFly ? 25.0f : 10.0f;
+
+        if (glm::length(flyDir) > 0.01f) {
+            m_Remy.velocity = glm::normalize(flyDir) * flySpeed;
+            float targetYaw = m_Camera.IsFirstPerson()
+                ? m_Camera.yaw
+                : glm::degrees(std::atan2(flyDir.x, flyDir.z));
+            if (glm::length(glm::vec2(flyDir.x, flyDir.z)) > 0.05f || m_Camera.IsFirstPerson()) {
+                float deltaYaw = ShortestAngleDeg(m_Remy.yaw, targetYaw);
+                m_Remy.yaw += deltaYaw * glm::clamp(dt * 12.0f, 0.0f, 1.0f);
+                m_Remy.yaw = std::fmod(m_Remy.yaw, 360.0f);
+                if (m_Remy.yaw < 0.0f) m_Remy.yaw += 360.0f;
+            }
+        } else {
+            m_Remy.velocity = glm::vec3(0.0f);
+        }
+
+        m_Remy.SetState(AnimState::Idle);
+        return;
+    }
+
     // Weapon hotkeys: 1 = equip/unequip AK-74, Q = switch shoulder, R = reload, B = fire mode
     bool key1 = (glfwGetKey(m_Window, GLFW_KEY_1) == GLFW_PRESS);
     if (key1 && !m_Key1WasPressed) {
@@ -440,7 +505,16 @@ void Game::ProcessInput(float dt) {
 
     bool rDown = (glfwGetKey(m_Window, GLFW_KEY_R) == GLFW_PRESS);
     if (rDown && !m_RWasPressed) {
+        bool wasReloading = m_Weapon.reloading;
         m_Weapon.StartReload();
+        if (!wasReloading && m_Weapon.reloading) {
+            if (AnimationClip* reloadClip = m_Remy.GetClip(AnimState::RifleReload)) {
+                float clipSec = (reloadClip->ticksPerSecond > 0.0f)
+                    ? (reloadClip->duration / reloadClip->ticksPerSecond) : m_Weapon.spec.reloadTime;
+                float speed = glm::clamp(clipSec / std::max(0.1f, m_Weapon.spec.reloadTime), 0.5f, 2.5f);
+                m_Remy.animator.SetUpperBodyLayer(reloadClip, 1.0f, false, speed, 0.0f, true);
+            }
+        }
     }
     m_RWasPressed = rDown;
 
@@ -450,9 +524,9 @@ void Game::ProcessInput(float dt) {
     }
     m_BWasPressed = bDown;
 
-    // Right Mouse Button = Over-the-Shoulder Aiming (when weapon equipped)
+    // Right Mouse Button = Over-the-Shoulder Aiming (when weapon equipped and not reloading)
     bool rmbHeld = (glfwGetMouseButton(m_Window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS);
-    bool aiming = m_Weapon.equipped && rmbHeld;
+    bool aiming = m_Weapon.equipped && rmbHeld && !m_Weapon.reloading;
     m_Camera.SetAiming(aiming);
 
     double mx = 0.0, my = 0.0;
@@ -479,8 +553,13 @@ void Game::ProcessInput(float dt) {
     if (glfwGetKey(m_Window, GLFW_KEY_A) == GLFW_PRESS) moveDir -= right;
     if (glfwGetKey(m_Window, GLFW_KEY_D) == GLFW_PRESS) moveDir += right;
 
-    bool running = (glfwGetKey(m_Window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS) && !aiming;
-    float targetSpeed = aiming ? 2.1f : (running ? 6.5f : 2.8f);
+    // Hold Left Ctrl or C to crouch when grounded and not swimming
+    bool isCrouching = m_Remy.isGrounded && !m_Remy.inWater &&
+        (glfwGetKey(m_Window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
+         glfwGetKey(m_Window, GLFW_KEY_C) == GLFW_PRESS);
+
+    bool running = (glfwGetKey(m_Window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS) && !aiming && !isCrouching;
+    float targetSpeed = isCrouching ? 1.35f : (aiming ? 2.1f : (running ? 6.5f : 2.8f));
 
     if (m_Camera.IsFirstPerson() || aiming || m_FireAnimTimer > 0.0f) {
         float targetYaw = m_Camera.yaw;
@@ -507,8 +586,10 @@ void Game::ProcessInput(float dt) {
         if (m_Remy.isGrounded) {
             if (m_Remy.inWater) {
                 m_Remy.SetState(AnimState::Swimming);
+            } else if (isCrouching) {
+                m_Remy.SetState(AnimState::Crouch);
             } else {
-                // Legs always run clean locomotion; upper-body layer handles rifle carry/aim/fire smoothly
+                // Legs always run clean locomotion; upper-body layer handles rifle carry/aim/fire/reload smoothly
                 m_Remy.SetState(running ? AnimState::Run : AnimState::Walk);
             }
         }
@@ -523,6 +604,8 @@ void Game::ProcessInput(float dt) {
         if (m_Remy.isGrounded) {
             if (m_Remy.inWater) {
                 m_Remy.SetState(AnimState::SwimIdle);
+            } else if (isCrouching) {
+                m_Remy.SetState(AnimState::Crouch);
             } else {
                 m_Remy.SetState(AnimState::Idle);
             }
@@ -546,6 +629,12 @@ void Game::ProcessInput(float dt) {
 }
 
 void Game::UpdatePhysics(float dt) {
+    if (m_Noclip) {
+        m_Remy.position += m_Remy.velocity * dt;
+        m_Remy.isGrounded = false;
+        return;
+    }
+
     m_DevMode.RefreshColliders();
 
     const float radius = m_Remy.hitbox.radius;
@@ -626,38 +715,54 @@ void Game::Run() {
             UpdatePhysics(dt);
             m_NPCs.Update(dt, m_World, &m_DevMode, m_Remy);
 
-            // Smooth upper-body rifle layer keeps both hands gripping AK-74 across idle, walk, run, aim & fire
+            // Smooth upper-body rifle layer keeps both hands gripping AK-74 across idle, walk, run, crouch, aim, fire & reload
             if (m_Weapon.equipped && !m_Remy.inWater) {
-                const bool firingNow = (m_FireAnimTimer > 0.0f);
-                const bool aimingNow = m_Camera.IsAiming();
-                AnimationClip* upperClip = firingNow
-                    ? m_Remy.GetClip(AnimState::RifleFire)
-                    : (aimingNow ? m_Remy.GetClip(AnimState::RifleAim)
-                                 : m_Remy.GetClip(AnimState::RifleIdle));
+                const bool reloadingNow = m_Weapon.reloading;
+                const bool firingNow = (m_FireAnimTimer > 0.0f) && !reloadingNow;
+                const bool aimingNow = m_Camera.IsAiming() && !reloadingNow;
+
+                AnimationClip* upperClip = reloadingNow
+                    ? m_Remy.GetClip(AnimState::RifleReload)
+                    : (firingNow
+                        ? m_Remy.GetClip(AnimState::RifleFire)
+                        : (aimingNow ? m_Remy.GetClip(AnimState::RifleAim)
+                                     : m_Remy.GetClip(AnimState::RifleIdle)));
+
+                bool loopUpper = (!firingNow && !reloadingNow);
+                float upperSpeed = 1.0f;
+                if (reloadingNow && upperClip && upperClip->ticksPerSecond > 0.0f && m_Weapon.spec.reloadTime > 0.1f) {
+                    float clipSec = upperClip->duration / upperClip->ticksPerSecond;
+                    upperSpeed = glm::clamp(clipSec / m_Weapon.spec.reloadTime, 0.5f, 2.5f);
+                }
+
+                // Keep spine pitch tied to camera only while aiming/firing so Walk/Run/Crouch stay stable
                 float aimPitch = (aimingNow || firingNow) ? m_Camera.GetEffectivePitch() : 0.0f;
-                m_Remy.animator.SetUpperBodyLayer(upperClip, 1.0f, !firingNow, 1.0f, aimPitch, false);
+                m_Remy.animator.SetUpperBodyLayer(upperClip, 1.0f, loopUpper, upperSpeed, aimPitch, false);
             } else {
                 m_Remy.animator.ClearUpperBodyLayer();
             }
 
+            // Update skeleton FIRST so head/hand bone matrices are fresh for this frame
             m_Remy.Update(dt);
             float hSpeed = glm::length(glm::vec2(m_Remy.velocity.x, m_Remy.velocity.z));
 
             const bool movingOnGround =
+                !m_Noclip &&
                 m_CursorLocked &&
                 m_Remy.isGrounded &&
                 !m_Remy.inWater &&
                 hSpeed > 0.5f &&
                 (m_Remy.currentState == AnimState::Walk || m_Remy.currentState == AnimState::Run);
-            const bool fastFade = (!m_Remy.isGrounded || m_Remy.inWater);
+            const bool fastFade = (m_Noclip || !m_Remy.isGrounded || m_Remy.inWater);
             UpdateMovementSound(dt, movingOnGround, m_Remy.currentState == AnimState::Run, fastFade);
 
+            // Update camera using fresh head position
             float headY = m_Remy.GetHeadWorldPos().y;
             m_Camera.Update(m_Remy.position, m_Remy.characterHeight,
                             headY, m_Remy.animator.hasHeadPos,
                             hSpeed, m_Remy.isGrounded, dt);
 
-            // Compute exact 3D aim point under the center crosshair so weapon barrel stays synced
+            // Compute exact 3D aim point under the center crosshair
             float aimT = m_Weapon.spec.maxRange;
             glm::vec3 aimN(0.0f, 1.0f, 0.0f);
             int aimNpc = -1;
@@ -665,13 +770,20 @@ void Game::Run() {
             RaycastScene(m_Camera.GetAimRayOrigin(), m_Camera.GetAimRayDir(),
                          m_Weapon.spec.maxRange, aimT, m_AimWorldPoint, aimN, aimNpc, aimHead);
 
+            // Read fresh hand matrices AFTER m_Remy.Update(dt) to eliminate 1-frame lag/jitter
             HandGripWorld hands;
             m_Remy.GetHandGripWorld(hands);
+
+            // Only pull weapon barrel toward crosshair when actively aiming or firing (not during reload/run/crouch carry)
+            const bool lockAimTarget = !m_Weapon.reloading && (m_Camera.IsAiming() || m_FireAnimTimer > 0.0f);
+            const float effectiveAimBlend = lockAimTarget ? m_Camera.GetAimBlend() : 0.0f;
+
             m_WeaponWorldMat = m_Weapon.ComputeWorldMatrix(
                 dt, m_Remy.position, m_Remy.yaw, m_Remy.characterHeight,
                 hands,
-                m_Camera.IsAiming() || m_FireAnimTimer > 0.0f,
-                m_AimWorldPoint, m_Camera.GetAimBlend()
+                lockAimTarget,
+                m_AimWorldPoint,
+                effectiveAimBlend
             );
 
             m_SaveSystem.UpdateAutoSave(dt, m_DevMode, m_Remy, m_Camera);
@@ -696,10 +808,10 @@ void Game::Run() {
         m_Renderer.RenderScene(m_Remy, m_World, m_Camera, m_Settings, &m_DevMode,
                                &m_Weapon, &m_WeaponWorldMat, &m_NPCs);
 
-        const char* animNames[] = { "Idle", "Walk", "Run", "Jump", "SwimIdle", "Swimming",
-                                    "Rifle Idle", "Rifle Aim", "Rifle Fire" };
-        int animIdx = glm::clamp(static_cast<int>(m_Remy.currentState), 0, 8);
-        const char* curAnim = animNames[animIdx];
+        const char* animNames[] = { "Idle", "Walk", "Run", "Jump", "Crouch", "SwimIdle", "Swimming",
+                                    "Rifle Idle", "Rifle Aim", "Rifle Fire", "Rifle Reload" };
+        int animIdx = glm::clamp(static_cast<int>(m_Remy.currentState), 0, 10);
+        const char* curAnim = m_Noclip ? "Noclip Fly" : animNames[animIdx];
         float fps = dt > 0.0001f ? 1.0f / dt : 0.0f;
 
         ShooterHudState shooter;

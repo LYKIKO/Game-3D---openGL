@@ -25,7 +25,11 @@ struct SkinnedMesh {
     float metallic = 0.0f;
 };
 
-enum class AnimState { Idle, Walk, Run, Jump, SwimIdle, Swimming, RifleIdle, RifleAim, RifleFire };
+enum class AnimState {
+    Idle, Walk, Run, Jump, Crouch,
+    SwimIdle, Swimming,
+    RifleIdle, RifleAim, RifleFire, RifleReload
+};
 
 // Vertical capsule fitted to the loaded mesh (see Character::ComputeHitbox).
 struct CharacterHitbox {
@@ -107,4 +111,4 @@ private:
     GLuint CreateTextureFromTexels(const aiTexel* texels, int width, int height, const std::string& cacheKey);
     GLuint CreateTextureFromFile(const std::string& filePath);
     GLuint UploadRGBA(const unsigned char* rgba, int w, int h);
-};
+};

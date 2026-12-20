@@ -70,6 +70,8 @@ private:
     bool m_QuitRequested = false;
     bool m_SettingsChanged = false;
     float m_TerrainSaveTimer = 0.0f;
+    bool m_F9WasPressed = false;
+    bool m_Noclip = false;
 
     void UpdateCursorMode();
     void ProcessInput(float dt);

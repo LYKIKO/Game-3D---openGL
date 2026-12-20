@@ -484,16 +484,23 @@ void Animator::CalculateBoneTransform(const AssimpNodeData* node, const glm::mat
 
     glm::mat4 globalTransform = parentTransform * localTransform;
 
-    // Subtle spine pitch tilt in character space so torso + rifle smoothly aim up/down with the camera
-    if (std::abs(m_SmoothedAimPitchDeg) > 0.05f && m_UpperWeight > 0.05f &&
+    // Compensate Mixamo rifle stance twist (faces left by default) + apply vertical aim pitch
+    if (m_UpperWeight > 0.05f &&
         (node->normalizedName == "Spine1" || node->normalizedName == "Spine2")) {
         float share = (node->normalizedName == "Spine1") ? 0.45f : 0.55f;
-        float pitchRad = glm::radians(-m_SmoothedAimPitchDeg * share * m_UpperWeight);
+        float pitchRad = glm::radians(m_SmoothedAimPitchDeg * share * m_UpperWeight);
+        float yawRad   = glm::radians(-m_AimYawOffsetDeg * share * m_UpperWeight);
+
         glm::mat4 charGlobal = m_GlobalInverse * globalTransform;
         glm::vec3 posChar = glm::vec3(charGlobal[3]);
-        // In character space (+Z forward, +Y up, +X right), pitch around +X tilts aim up/down
+
+        // Rotate around +Y to straighten the left-angled torso back toward forward (+Z),
+        // then around +X to tilt aim up/down.
+        glm::mat4 rotChar = glm::rotate(glm::mat4(1.0f), yawRad, glm::vec3(0.0f, 1.0f, 0.0f)) *
+                            glm::rotate(glm::mat4(1.0f), pitchRad, glm::vec3(1.0f, 0.0f, 0.0f));
+
         glm::mat4 tiltChar = glm::translate(glm::mat4(1.0f), posChar) *
-                             glm::rotate(glm::mat4(1.0f), pitchRad, glm::vec3(1.0f, 0.0f, 0.0f)) *
+                             rotChar *
                              glm::translate(glm::mat4(1.0f), -posChar);
         globalTransform = glm::inverse(m_GlobalInverse) * tiltChar * charGlobal;
     }

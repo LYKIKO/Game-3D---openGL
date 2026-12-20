@@ -137,6 +137,7 @@ private:
     float m_UpperTargetWeight = 0.0f;
     float m_AimPitchDeg = 0.0f;
     float m_SmoothedAimPitchDeg = 0.0f;
+    float m_AimYawOffsetDeg = 30.0f; // Compensates Mixamo left-angled rifle stance
 
     void AdvanceClipTime(const AnimationClip* clip, float& time, float dt, bool loop, float speed);
     void CalculateBoneTransform(const AssimpNodeData* node, const glm::mat4& parentTransform,

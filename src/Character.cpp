@@ -477,15 +477,17 @@ bool Character::LoadAnimations() {
         std::vector<std::string> excludes;
     };
     const std::vector<AnimSpec> specs = {
-        { AnimState::SwimIdle, "swim_idle", { "swim_idle", "swim idle", "swimidle", "treading water", "treading" }, {} },
-        { AnimState::Swimming, "Swimming",  { "swimming", "swim" }, { "idle" } },
-        { AnimState::Idle,      "idle",       { "idle" }, { "swim", "rifle" } },
-        { AnimState::Walk,      "walk",       { "walk", "walking" }, { "swim", "rifle" } },
-        { AnimState::Run,       "run",        { "run", "running", "fast run", "sprint" }, { "swim", "rifle" } },
-        { AnimState::Jump,      "jump",       { "jump", "jumping" }, { "swim", "rifle" } },
-        { AnimState::RifleIdle, "rifle_idle", { "rifle_idle", "rifle idle" }, {} },
-        { AnimState::RifleAim,  "rifle_aim",  { "rifle_aim", "rifle aim" }, {} },
-        { AnimState::RifleFire, "rifle_fire", { "rifle_fire", "rifle fire" }, {} },
+        { AnimState::SwimIdle,    "swim_idle",    { "swim_idle", "swim idle", "swimidle", "treading water", "treading" }, {} },
+        { AnimState::Swimming,    "Swimming",     { "swimming", "swim" }, { "idle" } },
+        { AnimState::Idle,        "idle",         { "idle" }, { "swim", "rifle", "crouch" } },
+        { AnimState::Walk,        "walk",         { "walk", "walking" }, { "swim", "rifle", "crouch" } },
+        { AnimState::Run,         "run",          { "run", "running", "fast run", "sprint" }, { "swim", "rifle", "crouch" } },
+        { AnimState::Jump,        "jump",         { "jump", "jumping" }, { "swim", "rifle", "crouch" } },
+        { AnimState::Crouch,      "crouch",       { "crouch", "crouching" }, { "swim", "rifle" } },
+        { AnimState::RifleIdle,   "rifle_idle",   { "rifle_idle", "rifle idle" }, { "reload" } },
+        { AnimState::RifleAim,    "rifle_aim",    { "rifle_aim", "rifle aim" }, { "reload" } },
+        { AnimState::RifleFire,   "rifle_fire",   { "rifle_fire", "rifle fire" }, { "reload" } },
+        { AnimState::RifleReload, "rifle_reload", { "rifle_reload", "rifle reload", "reload" }, {} },
     };
 
     bool anyLoaded = false;
@@ -531,11 +533,13 @@ void Character::SetState(AnimState state, bool restartIfSame) {
     }
 
     currentState = state;
-    bool loop = (state != AnimState::Jump && state != AnimState::RifleFire);
+    bool loop = (state != AnimState::Jump && state != AnimState::RifleFire && state != AnimState::RifleReload);
     float speed = (state == AnimState::Run) ? 1.15f : 1.0f;
     float fadeDuration = 0.16f;
     if (state == AnimState::Idle || state == AnimState::SwimIdle) fadeDuration = 0.14f;
+    else if (state == AnimState::Crouch) fadeDuration = 0.18f;
     else if (state == AnimState::RifleFire) fadeDuration = 0.05f;
+    else if (state == AnimState::RifleReload) fadeDuration = 0.10f;
     else if (state == AnimState::RifleAim || state == AnimState::RifleIdle) fadeDuration = 0.12f;
     animator.CrossFadeTo(targetClip, fadeDuration, loop, speed);
 }
@@ -589,11 +593,6 @@ void Character::Update(float dt) {
     animator.Update(dt);
 }
 
-// Fits the collision capsule to the actual mesh instead of a hard-coded box:
-//  * height  = real model height (after autoScale)
-//  * radius  = half of the widest XZ extent of the legs / pelvis / lower torso band. The band stops
-//              below the shoulders, so a T-pose arm span never inflates the hitbox.
-//  * offset  = where that band is centred relative to the model origin.
 void Character::ComputeHitbox() {
     hitbox = CharacterHitbox();
     hitbox.height = std::max(characterHeight, 0.5f);
@@ -717,4 +716,4 @@ void Character::Destroy() {
         m_OwnedTextures.clear();
     }
     m_TextureCache.clear();
-}
+}
